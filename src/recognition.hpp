@@ -4,6 +4,21 @@
 // Live gesture recognition uses the continuous angular matcher instead.
 struct P{int x,y;}; constexpr int legacyShapePoints=48,N=70,maxDrawingPoints=1000,minSegmentPx=6;
 static constexpr int maxGestureTimeoutMs=60000;
+// Presentation only: preserve the captured coordinates for recognition.
+// Uniform scale, never enlarge a small stroke; center the entire bounding
+// box and reserve room for its arrowhead and antialiased edges.
+template<class Point> static inline bool centerDrawingPreview(const P* source,int n,Point* out,int width,int height,int padding){
+ if(n<1||n>maxDrawingPoints||width<1||height<1)return false;
+ int left=source[0].x,right=left,top=source[0].y,bottom=top;
+ for(int i=1;i<n;i++){const auto& p=source[i];if(p.x<left)left=p.x;if(p.x>right)right=p.x;if(p.y<top)top=p.y;if(p.y>bottom)bottom=p.y;}
+ if(padding<0)padding=0;
+ int aw=width-2*padding,ah=height-2*padding;if(aw<1)aw=1;if(ah<1)ah=1;
+ double dx=(double)right-left,dy=(double)bottom-top,scale=1.0;
+ if(dx>aw)scale=aw/dx;if(dy*scale>ah)scale=ah/dy;
+ double ox=(width-dx*scale)*0.5,oy=(height-dy*scale)*0.5;
+ for(int i=0;i<n;i++){out[i].x=(int)(ox+((double)source[i].x-left)*scale+0.5);out[i].y=(int)(oy+((double)source[i].y-top)*scale+0.5);}
+ return true;
+}
 // Unsigned subtraction also handles GetTickCount wrapping during a stroke.
 static inline bool gestureTimeoutExpired(unsigned start,unsigned now,int limit){return limit>0&&now-start>=(unsigned)limit;}
 // Fixed-size capture: retain both ends when compacting an exceptionally long stroke.

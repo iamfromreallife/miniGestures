@@ -153,5 +153,15 @@ static bool localGesturePriority(){
  c.nb=0;c.a[0].inherit=0;if(!check(L"brave.exe",-1))return false;
  return normalize(slanted,2,c.g[1].samples[0])&&check(L"brave.exe",1);
 }
-static bool run(){return normalization()&&regex()&&runtime()&&raster()&&trailGrowth()&&json()&&hiddenFilesAction()&&localGesturePriority();}
+static bool centeredShapePreview(){
+ const P shape[]={{-1900,110},{-1700,310},{-1500,110}};
+ P translated[3],a[3],b[3];for(int i=0;i<3;i++)translated[i]={shape[i].x+5200,shape[i].y-900};
+ if(!centerDrawingPreview(shape,3,a,200,140,16)||!centerDrawingPreview(translated,3,b,200,140,16)||memcmp(a,b,sizeof(a)))return false;
+ if(a[0].x!=16||a[2].x!=184||a[0].y!=28||a[1].y!=112)return false;
+ P vertical[]={{500,-500},{500,500}};P line[2];
+ if(!centerDrawingPreview(vertical,2,line,200,140,16)||line[0].x!=100||line[1].x!=100||line[0].y!=16||line[1].y!=124)return false;
+ P small[]={{10,10},{30,20}};if(!centerDrawingPreview(small,2,line,200,140,16)||line[0].x!=90||line[1].x!=110||line[0].y!=65||line[1].y!=75)return false;
+ return true;
+}
+static bool run(){return centeredShapePreview()&&normalization()&&regex()&&runtime()&&raster()&&trailGrowth()&&json()&&hiddenFilesAction()&&localGesturePriority();}
 }

@@ -39,7 +39,7 @@ static int modalCreateButton=0;static bool dialogOwnerLimited=false;static bool 
 static int appCategory=-1;static int categorySelection=-1;static HWND popup=nullptr,drawCanvas=nullptr;static HWND settingsWnd=nullptr;static HWND settingsControls[164]{};static bool settingsLoading=false;static void openSettingsView();static void closeSettingsView();static void updateSettingsTheme();
 static void updateTrayIcon();
 static void indicatorThemeChanged();
-static constexpr W versionCaption[]=L"by iamfromreallife  v2.1.2";
+static constexpr W versionCaption[]=L"by iamfromreallife  v2.1.3";
 static void failedGestureLabel(W* b,int cap,const W* name,int score){
  static const W* const failed[]={L"Gesture recognition failed",L"Falha no reconhecimento do gesto",L"Error de reconocimiento del gesto",L"Échec de la reconnaissance du geste",L"Gestenerkennung fehlgeschlagen",L"Riconoscimento del gesto non riuscito"};
  static const W* const similar[]={L" — Similar to ",L" — Semelhante a ",L" — Similar a ",L" — Similaire à ",L" — Ähnlich wie ",L" — Simile a "};
@@ -509,7 +509,7 @@ static LR CB canvasproc(HWND h,UINT m,WP w,LP l){
  if(drawing&&(m==0x215||m==0x1f)){bool had=drawdrag!=0;drawdrag=0;if(m==0x1f&&had)ReleaseCapture();return 0;}
  if(m==0x14)return 1;
  if(m==0xf){PAINT p;HDC dc=BeginPaint(h,&p);RECT r{};GetClientRect(h,&r);if(r.right<=0||r.bottom<=0){EndPaint(h,&p);return 0;}HDC b=CreateCompatibleDC(dc);H bm=b?CreateCompatibleBitmap(dc,r.right,r.bottom):nullptr;if(!b||!bm){if(b)DeleteDC(b);FillRect(dc,&r,fieldBrush);EndPaint(h,&p);return 0;}H old=SelectObject(b,bm);FillRect(b,&r,fieldBrush);
-  if(drawing){if(drawnN>1){POINT points[maxDrawingPoints];int n=minn(drawnN,maxDrawingPoints);for(int i=0;i<n;i++)points[i]={drawn[i].x,drawn[i].y};shapeArrow(b,r,points,n,px(3),fieldFill);}else textFlat(b,et(DRAW_HELP),r,muted,1|0x20|4|0x8000);}
+  if(drawing){if(drawnN>1){POINT points[maxDrawingPoints];int n=minn(drawnN,maxDrawingPoints);if(centerDrawingPreview(drawn,n,points,r.right-r.left,r.bottom-r.top,px(16)))shapeArrow(b,r,points,n,px(3),fieldFill);}else textFlat(b,et(DRAW_HELP),r,muted,1|0x20|4|0x8000);}
   else if(edit.count){
    auto grid=shapeCardGrid(r);
    for(int i=0;i<grid.count;i++){

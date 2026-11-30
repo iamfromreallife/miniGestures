@@ -14,7 +14,7 @@ static constexpr UINT MSG_SHAPE_SESSION=0x8015,MSG_SHAPE_POINT=0x8016;
 static HWND shapeHookWindow=nullptr,externalShapeWindow=nullptr;
 static long shapeHookSession=0,externalShapeSession=0;
 static int externalShapeButton=0;
-static unsigned shapeLocalButtons=0;
+
 static P externalShapeLast{};
 static inline bool postShapePoint(HWND window,long session,unsigned kind,POINT p){
  return PostMessageW(window,MSG_SHAPE_POINT,((WP)session<<2)|kind,
@@ -299,7 +299,7 @@ static bool submitAtPointer(int trig,POINT point){
  t.x=point.x;t.y=point.y;t.hasPoint=1;return submit(trig,&t,deferred);
 }
 // When teaching a shape, capture a left/right stroke starting outside the
-// editor. Native controls and the existing in-canvas recorder remain native.
+// editor or on its canvas. Non-canvas native controls remain native.
 // Consume the matching release even if recording is cancelled mid-stroke.
 static bool captureExternalShape(UINT msg,const MOUSEHOOK& m,int b){
  const long session=InterlockedExchangeAdd(&shapeRecording,0);
@@ -314,25 +314,31 @@ static bool captureExternalShape(UINT msg,const MOUSEHOOK& m,int b){
    return false; // Keep cursor motion native.
   }
   if(b==externalShapeButton&&isdown(msg))return true;
-  if(b==externalShapeButton&&isup(msg)){
+  if(msg==(externalShapeButton==1?0x202u:0x205u)){
    if(current)postShapePoint(externalShapeWindow,externalShapeSession,2,m.pt);
+   MG_LOG("shape recording end button session",externalShapeButton,externalShapeSession);
    externalShapeButton=0;externalShapeWindow=nullptr;externalShapeSession=0;
    if(!session)PostThreadMessageW(hooktid,MSG_REFRESH_HOOKS,0,0);
    return true;
   }
   return false;
  }
- if(b!=1&&b!=2)return false;
- if(isup(msg)){shapeLocalButtons&=~(1u<<b);return false;}
- if(!active||!isdown(msg)||GetForegroundWindow()!=shapeHookWindow)return false;
+ // Accept both physical button-down messages explicitly. The recorder is
+ // modal for its lifetime, not dependent on the foreground window.
+ if(!active||(msg!=0x201&&msg!=0x204))return false;
+ b=msg==0x201?1:2;
+ if(GetAsyncKeyState(b==1?2:1)&0x8000)return false;
  HWND hit=WindowFromPoint(m.pt);
  if(hit&&(hit==shapeHookWindow||GetAncestor(hit,2)==shapeHookWindow)){
-  shapeLocalButtons|=1u<<b;return false;
+  W cls[64]{};
+  // Route the canvas through the same screen-coordinate recorder as
+  // external strokes. Keep title bar and dialog controls native.
+  if(!GetClassNameW(hit,cls,64)||!eq(cls,L"miniGesturesCanvas"))return false;
  }
- if(shapeLocalButtons)return false;
  if(!postShapePoint(shapeHookWindow,session,0,m.pt))return false;
  externalShapeButton=b;externalShapeWindow=shapeHookWindow;
  externalShapeSession=session;externalShapeLast={m.pt.x,m.pt.y};
+ MG_LOG("shape recording begin button session",b,session);
  return true;
 }
 static LR CB hookproc(int n,WP msg,LP lp){
@@ -343,7 +349,7 @@ static LR CB hookproc(int n,WP msg,LP lp){
  // Own input must never enter the capture state machine, even if an input
  // bridge stripped the marker while transporting our replacement click.
  bool own=m.extra==MARK;
- if(own||replayGuard.active||(replayGuard.phase&&b)){
+ if(own||replayGuard.active||(replayGuard.phase&&b&&!shapeRecording&&!externalShapeButton)){
   if(replayGuard.bypass(m.flags,own,b,isdown((UINT)msg),isup((UINT)msg),m.pt.x,m.pt.y,GetTickCount())){
    if(b)MG_LOG("replay input bypass message flags rawMarker active pending",msg,m.flags,m.extra,replayGuard.active,replayGuard.phase);
    return pass();
@@ -464,7 +470,7 @@ static DWORD CB hookmain(void*){MSG m{};PeekMessageW(&m,nullptr,0,0,0);live=init
  else if(m.message==0x113&&!m.hwnd&&captureTimer&&m.wParam==captureTimer){if(!cap.s||cap.used)stopCaptureTimer();else expireCapture(GetTickCount());}
  else if(m.message==MSG_REPLAY_CLICK){replayQueuedClick(m.wParam,m.lParam);}
  else if(m.message==MSG_RELAY_JOB){relayJob((Job*)m.lParam);}
- else if(m.message==MSG_SHAPE_SESSION){shapeHookSession=(long)m.wParam;shapeHookWindow=(HWND)m.lParam;shapeLocalButtons=0;configureHooks();}
+ else if(m.message==MSG_SHAPE_SESSION){shapeHookSession=(long)m.wParam;shapeHookWindow=(HWND)m.lParam;configureHooks();}
  else if(m.message==MSG_REFRESH_HOOKS){configureHooks();}else if(m.message==MSG_REARM){if(!cap.button&&!blocked&&mousehook){UnhookWindowsHookEx(mousehook);mousehook=nullptr;configureHooks();(void)0;PostMessageW(controllerwnd,MSG_ENGINE_READY,1,0);}}
  else if(m.message==MSG_WARM_METADATA){acceptWarmMetadata((WarmMetadata*)m.lParam);}
  else if(m.message==MSG_METADATA){auto*d=(MetadataPair*)m.lParam;cacheTarget(d->cursor,d->tick);cacheTarget(d->foreground,d->tick);freep(d);InterlockedExchange(&metadataPending,0);}
