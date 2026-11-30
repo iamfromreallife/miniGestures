@@ -8,6 +8,18 @@ static HWND controllerwnd,mainwnd,overlaywnd; static DWORD hooktid,worktid,actio
 static H engineStop,metadataWake;static HANDLE metathread;static DWORD metatid;
 static volatile long rulesActive=0,metadataPending=0,pendingJobs=0,actionStarted=0;
 static constexpr UINT MSG_METADATA=0x8008,MSG_ENGINE_READY=0x800a,MSG_REFRESH_HOOKS=0x800b;
+static constexpr UINT MSG_SHAPE_SESSION=0x8015,MSG_SHAPE_POINT=0x8016;
+// UI publishes a session on the hook queue; the stroke and button ownership
+// remain hook-thread-only. Point messages contain no allocated pointers.
+static HWND shapeHookWindow=nullptr,externalShapeWindow=nullptr;
+static long shapeHookSession=0,externalShapeSession=0;
+static int externalShapeButton=0;
+static unsigned shapeLocalButtons=0;
+static P externalShapeLast{};
+static inline bool postShapePoint(HWND window,long session,unsigned kind,POINT p){
+ return PostMessageW(window,MSG_SHAPE_POINT,((WP)session<<2)|kind,
+   (LP)((u64)(u32)p.x|((u64)(u32)p.y<<32)))!=0;
+}
 static constexpr int MAX_PENDING_JOBS=64;static constexpr UINT MSG_REARM=0x800c;static volatile long mouseEvents=0,mouseExpected=0,keyboardExpected=0;
 // A single coalesced metadata update from a separate thread. The hook only reads its own copy.
 struct MetadataPair {Target cursor,foreground;DWORD tick;};
@@ -286,6 +298,43 @@ static bool submitAtPointer(int trig,POINT point){
  if(!(captureMask(*cap.s,t,deferred,cap.button,cap.mods)&(1<<trig))||!clickTargetSafe(t))return false;
  t.x=point.x;t.y=point.y;t.hasPoint=1;return submit(trig,&t,deferred);
 }
+// When teaching a shape, capture a left/right stroke starting outside the
+// editor. Native controls and the existing in-canvas recorder remain native.
+// Consume the matching release even if recording is cancelled mid-stroke.
+static bool captureExternalShape(UINT msg,const MOUSEHOOK& m,int b){
+ const long session=InterlockedExchangeAdd(&shapeRecording,0);
+ const bool active=session&&session==shapeHookSession&&shapeHookWindow;
+ if(externalShapeButton){
+  const bool current=active&&session==externalShapeSession;
+  if(msg==0x200&&current){
+   P q{m.pt.x,m.pt.y};
+   if(mgangular::reached(q,externalShapeLast,minSegmentPx)){
+    if(postShapePoint(externalShapeWindow,externalShapeSession,1,m.pt))externalShapeLast=q;
+   }
+   return false; // Keep cursor motion native.
+  }
+  if(b==externalShapeButton&&isdown(msg))return true;
+  if(b==externalShapeButton&&isup(msg)){
+   if(current)postShapePoint(externalShapeWindow,externalShapeSession,2,m.pt);
+   externalShapeButton=0;externalShapeWindow=nullptr;externalShapeSession=0;
+   if(!session)PostThreadMessageW(hooktid,MSG_REFRESH_HOOKS,0,0);
+   return true;
+  }
+  return false;
+ }
+ if(b!=1&&b!=2)return false;
+ if(isup(msg)){shapeLocalButtons&=~(1u<<b);return false;}
+ if(!active||!isdown(msg)||GetForegroundWindow()!=shapeHookWindow)return false;
+ HWND hit=WindowFromPoint(m.pt);
+ if(hit&&(hit==shapeHookWindow||GetAncestor(hit,2)==shapeHookWindow)){
+  shapeLocalButtons|=1u<<b;return false;
+ }
+ if(shapeLocalButtons)return false;
+ if(!postShapePoint(shapeHookWindow,session,0,m.pt))return false;
+ externalShapeButton=b;externalShapeWindow=shapeHookWindow;
+ externalShapeSession=session;externalShapeLast={m.pt.x,m.pt.y};
+ return true;
+}
 static LR CB hookproc(int n,WP msg,LP lp){
  if(n<0||!running||!live)return CallNextHookEx(mousehook,n,msg,lp);
  InterlockedIncrement(&mouseEvents);auto&m=*(MOUSEHOOK*)lp;auto pass=[&](){return CallNextHookEx(mousehook,n,msg,lp);};
@@ -306,6 +355,10 @@ static LR CB hookproc(int n,WP msg,LP lp){
  if(b&&isup((UINT)msg)&&(injectedBlocked&(1u<<b)))allowExternal=true;
  if(!mgremote::accepts(m.flags,own,allowExternal))return pass();
  if(b&&isup((UINT)msg)&&(blocked&(1<<b))){blocked&=~(1<<b);injectedBlocked&=~(1u<<b);if(!blocked&&!cap.button&&(!live->c.enabled||!live->mouseWanted))PostThreadMessageW(hooktid,MSG_REFRESH_HOOKS,0,0);return 1;}
+ if(!cap.button&&(shapeRecording||externalShapeButton)){
+  if(captureExternalShape((UINT)msg,m,b))return 1;
+  if(externalShapeButton)return pass();
+ }
  if(shapeRecording||!running||!live->c.enabled){if(cap.button&&b==cap.button&&isup((UINT)msg)){int old=cap.button;bool used=cap.used||(cap.moved&&(cap.mask&1)),exclusive=cap.swallow;resetcap();PostThreadMessageW(hooktid,MSG_REFRESH_HOOKS,0,0);if(exclusive&&(used||replay(old)))return 1;}return pass();}
  // A native tray menu is modal. Do not start a new capture while it is
  // being opened/tracked; already captured releases still drain normally.
@@ -386,7 +439,7 @@ static Snapshot* initialSnapshot;
 // UI-thread-owned reference to the last successfully posted snapshot.
 static Snapshot* publishedSnapshot;
 static void rememberPublished(Snapshot* s){if(s)retain(s);auto* old=publishedSnapshot;publishedSnapshot=s;release(old);}
-static void configureHooks(){if(recording!=2)actionRecordCandidate=0;if(!live||shouldStop())return;bool wantMouse=live->c.enabled&&live->mouseWanted,wantKey=(live->c.enabled&&live->keyWanted)||recording;
+static void configureHooks(){if(recording!=2)actionRecordCandidate=0;if(!live||shouldStop())return;bool wantMouse=(live->c.enabled&&live->mouseWanted)||shapeRecording||externalShapeButton,wantKey=(live->c.enabled&&live->keyWanted)||recording;
  // Keep the screenshot compatibility hook available even when gestures are
  // paused or no keyboard bindings exist. Failure of this optional hook must
  // not prevent an otherwise functional mouse-only engine from starting.
@@ -411,6 +464,7 @@ static DWORD CB hookmain(void*){MSG m{};PeekMessageW(&m,nullptr,0,0,0);live=init
  else if(m.message==0x113&&!m.hwnd&&captureTimer&&m.wParam==captureTimer){if(!cap.s||cap.used)stopCaptureTimer();else expireCapture(GetTickCount());}
  else if(m.message==MSG_REPLAY_CLICK){replayQueuedClick(m.wParam,m.lParam);}
  else if(m.message==MSG_RELAY_JOB){relayJob((Job*)m.lParam);}
+ else if(m.message==MSG_SHAPE_SESSION){shapeHookSession=(long)m.wParam;shapeHookWindow=(HWND)m.lParam;shapeLocalButtons=0;configureHooks();}
  else if(m.message==MSG_REFRESH_HOOKS){configureHooks();}else if(m.message==MSG_REARM){if(!cap.button&&!blocked&&mousehook){UnhookWindowsHookEx(mousehook);mousehook=nullptr;configureHooks();(void)0;PostMessageW(controllerwnd,MSG_ENGINE_READY,1,0);}}
  else if(m.message==MSG_WARM_METADATA){acceptWarmMetadata((WarmMetadata*)m.lParam);}
  else if(m.message==MSG_METADATA){auto*d=(MetadataPair*)m.lParam;cacheTarget(d->cursor,d->tick);cacheTarget(d->foreground,d->tick);freep(d);InterlockedExchange(&metadataPending,0);}
