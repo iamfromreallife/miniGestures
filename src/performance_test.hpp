@@ -163,5 +163,20 @@ static bool centeredShapePreview(){
  P small[]={{10,10},{30,20}};if(!centerDrawingPreview(small,2,line,200,140,16)||line[0].x!=90||line[1].x!=110||line[0].y!=65||line[1].y!=75)return false;
  return true;
 }
-static bool run(){return centeredShapePreview()&&normalization()&&regex()&&runtime()&&raster()&&trailGrowth()&&json()&&hiddenFilesAction()&&localGesturePriority();}
+static bool mouseClickTrigger(){
+ if(mb(0x201,0)!=1||mb(0x204,0)!=2||mb(0x207,0)!=3||mb(0x20b,0x10000)!=4||mb(0x20b,0x20000)!=5)return false;
+ if(mb(0x202,0)!=1||mb(0x205,0)!=2||mb(0x208,0)!=3||mb(0x20c,0x10000)!=4||mb(0x20c,0x20000)!=5)return false;
+ Config c;c.enabled=1;c.button=2;c.ng=5;
+ if(!c.g.reserve(c.ng))return false;
+ for(int i=0;i<c.ng;i++){auto&g=c.g[i];initgesture(g,i+1,0);g.button=i+1;g.trigger=MOUSE_CLICK_TRIGGER;g.steps=1;g.actions[0].type=2;if(!hasTrigger(g))return false;}
+ auto* s=buildSnapshot(c);if(!s)return false;
+ bool ok=s->mouseWanted;
+ for(int i=0;i<c.ng&&ok;i++){
+  Job j{};j.s=s;j.button=i+1;j.trigger=MOUSE_CLICK_TRIGGER;int q=0;
+  ok=(s->buttons[i+1][0]&(1<<MOUSE_CLICK_TRIGGER))!=0&&choose(j,q)==i&&q==100;
+  j.trigger=0;ok=ok&&choose(j,q)==-1;
+ }
+ release(s);return ok;
+}
+static bool run(){return mouseClickTrigger()&&centeredShapePreview()&&normalization()&&regex()&&runtime()&&raster()&&trailGrowth()&&json()&&hiddenFilesAction()&&localGesturePriority();}
 }
