@@ -19,6 +19,9 @@ static HWND ctrl(int id){return controls[id];}static int px(int x){return x*dpi/
 #include "editor_strings.hpp"
 static bool gstview();
 static HWND listPreviewOwner=nullptr;
+// Shared control painter needs the settings handles before its definition.
+static HWND settingsWnd=nullptr;
+static HWND settingsControls[164]{};
 #include "flat_ui.hpp"
 #include "shape_cards.hpp"
 #include "focus_cues.hpp"
@@ -37,10 +40,10 @@ static bool nativeFocusState(HWND h,UINT m,WP w,LP l,LR& result){
 #include "app_order.hpp"
 #include "startup.hpp"
 static int modalCreateButton=0;static bool dialogOwnerLimited=false;static bool gestureDraft=false;static int draftPreviousId=0;static W draftPreviousCategory[96]{};
-static int appCategory=-1;static int categorySelection=-1;static HWND popup=nullptr,drawCanvas=nullptr;static HWND settingsWnd=nullptr;static HWND settingsControls[164]{};static bool settingsLoading=false;static void openSettingsView();static void closeSettingsView();static void updateSettingsTheme();
+static int appCategory=-1;static int categorySelection=-1;static HWND popup=nullptr,drawCanvas=nullptr;static bool settingsLoading=false;static void openSettingsView();static void closeSettingsView();static void updateSettingsTheme();
 static void updateTrayIcon();
 static void indicatorThemeChanged();
-static constexpr W versionCaption[]=L"by iamfromreallife  v2.1.5";
+static constexpr W versionCaption[]=L"by iamfromreallife  v2.1.6";
 static void failedGestureLabel(W* b,int cap,const W* name,int score){
  static const W* const failed[]={L"Gesture recognition failed",L"Falha no reconhecimento do gesto",L"Error de reconocimiento del gesto",L"Échec de la reconnaissance du geste",L"Gestenerkennung fehlgeschlagen",L"Riconoscimento del gesto non riuscito"};
  static const W* const similar[]={L" — Similar to ",L" — Semelhante a ",L" — Similar a ",L" — Similaire à ",L" — Ähnlich wie ",L" — Simile a "};
