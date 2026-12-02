@@ -40,7 +40,7 @@ static int modalCreateButton=0;static bool dialogOwnerLimited=false;static bool 
 static int appCategory=-1;static int categorySelection=-1;static HWND popup=nullptr,drawCanvas=nullptr;static HWND settingsWnd=nullptr;static HWND settingsControls[164]{};static bool settingsLoading=false;static void openSettingsView();static void closeSettingsView();static void updateSettingsTheme();
 static void updateTrayIcon();
 static void indicatorThemeChanged();
-static constexpr W versionCaption[]=L"by iamfromreallife  v2.1.4";
+static constexpr W versionCaption[]=L"by iamfromreallife  v2.1.5";
 static void failedGestureLabel(W* b,int cap,const W* name,int score){
  static const W* const failed[]={L"Gesture recognition failed",L"Falha no reconhecimento do gesto",L"Error de reconocimiento del gesto",L"Échec de la reconnaissance du geste",L"Gestenerkennung fehlgeschlagen",L"Riconoscimento del gesto non riuscito"};
  static const W* const similar[]={L" — Similar to ",L" — Semelhante a ",L" — Similar a ",L" — Similaire à ",L" — Ähnlich wie ",L" — Simile a "};
@@ -89,8 +89,9 @@ static bool styleColor(const W* cls,int part,int state,int prop,DWORD& out){usin
 static mgtheme::Palette readWindowsPalette(bool dark,bool hc){
  DWORD highlight=hc?GetSysColor(13):(DWORD)systemTrailAccent();auto p=mgtheme::systemPalette(GetSysColor(15),GetSysColor(5),GetSysColor(8),GetSysColor(17),GetSysColor(16),highlight,GetSysColor(14),dark,hc);
  if(hc||dark)return p;
- auto surface=[&](const W* cls,int part,int state,DWORD& target){DWORD v;if(styleColor(cls,part,state,3802,v)&&(mgtheme::brightness(v)<128)==dark&&mgtheme::separation(v,p.ink)>=100)target=v;};
- const W* buttonClass=L"Button";surface(buttonClass,1,1,p.button);surface(buttonClass,1,2,p.hover);surface(buttonClass,1,3,p.pressed);DWORD v;if(styleColor(L"Edit",1,1,3801,v)&&mgtheme::separation(v,p.field)>=25)p.frame=v;
+ // Keep the native edit border, but do not override the unified
+ // button/dropdown colors with Windows visual-style button faces.
+ DWORD v;if(styleColor(L"Edit",1,1,3801,v)&&mgtheme::separation(v,p.field)>=25)p.frame=v;
  // Choose button text from actual accent luminance, including pale accents.
  p.accentText=mgtheme::accentControlInk(p.accent);return p;
 }
@@ -813,6 +814,7 @@ static LR CB updateDialogProc(HWND h,UINT m,WP w,LP l){
  if(m==0x10){updateDialogDone=true;return 0;}
  if(m==0x14)return 1;
  if(m==0xf){PAINT p{};HDC dc=BeginPaint(h,&p);FillRect(dc,&p.rcPaint,white);EndPaint(h,&p);return 0;}
+ if(m==0x2b){auto*d=(DRAWITEM*)l;if(d&&d->type==4){paintButton(d);return 1;}}
  if(m==0x133||m==0x138){HDC dc=(HDC)w;bool field=(HWND)l==updateNotesEdit;SetTextColor(dc,ink);SetBkColor(dc,field?fieldFill:appFill);return (LR)(field?fieldBrush:white);}
  if(m==0x111&&HI(w)==0&&(LO(w)==1||LO(w)==2||LO(w)==3)){updateDialogChoice=LO(w)==2?0:LO(w);updateDialogDone=true;return 0;}
  return DefWindowProcW(h,m,w,l);
@@ -838,9 +840,9 @@ static int showUpdateNotes(){
  HWND warning=make(13,L"STATIC",updateText(7),0,0,u(16),ht-u(96),w-u(32),u(52));
  int cancelWidth=minn(u(110),maxn(1,(w-u(44))/4)),linkWidth=minn(u(230),maxn(1,(w-u(44))/2));
  int ignoreWidth=minn(u(160),maxn(1,w-u(44)-cancelWidth-linkWidth));
- HWND ignore=make(3,L"BUTTON",updateText(14),0x10000,0,u(16),ht-u(36),ignoreWidth,u(26));
- HWND yes=make(1,L"BUTTON",updateText(16),0x10000,0,w-u(22)-cancelWidth-linkWidth,ht-u(36),linkWidth,u(26));
- HWND no=make(2,L"BUTTON",et(CANCEL_E),0x10000|1,0,w-u(16)-cancelWidth,ht-u(36),cancelWidth,u(26));
+ HWND ignore=make(3,L"BUTTON",updateText(14),0x10000|0xb,0,u(16),ht-u(36),ignoreWidth,u(26));
+ HWND yes=make(1,L"BUTTON",updateText(16),0x10000|0xb,0,w-u(22)-cancelWidth-linkWidth,ht-u(36),linkWidth,u(26));
+ HWND no=make(2,L"BUTTON",et(CANCEL_E),0x10000|0xb,0,w-u(16)-cancelWidth,ht-u(36),cancelWidth,u(26));
  if(!header||!label||!updateNotesEdit||!warning||!yes||!no||!ignore){DestroyWindow(h);if(f)DeleteObject(f);updateNotesEdit=nullptr;return false;}
  bool mainWasEnabled=IsWindowEnabled(mainwnd)!=0,settingsWasEnabled=settingsWnd&&IsWindowEnabled(settingsWnd);HWND savedSettings=settingsWnd;
  if(mainWasEnabled)EnableWindow(mainwnd,0);if(settingsWasEnabled)EnableWindow(savedSettings,0);

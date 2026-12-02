@@ -93,14 +93,16 @@ static void textFlat(HDC dc,const W* s,RECT r,DWORD color,UINT flags=0x20|4|0x80
 static void elevationIcon(HDC dc,int x,int y,DWORD fg);
 static constexpr int adminIconInset=19;
 // Paint a control into a temporary bitmap: one blit, no background flash.
-static void flatFace(HWND h,HDC dest,int id){RECT r{};GetClientRect(h,&r);if(r.right<2||r.bottom<2)return;HDC mem=CreateCompatibleDC(dest);H bmp=mem?CreateCompatibleBitmap(dest,r.right,r.bottom):nullptr;H old=bmp?SelectObject(mem,bmp):nullptr;HDC dc=bmp?mem:dest;
+static bool isDialogCombo(HWND h);
+static bool dialogComboHovered(HWND h);
+static void flatFace(HWND h,HDC dest,int id,bool dialogCombo=false,bool hovered=false){RECT r{};GetClientRect(h,&r);if(r.right<2||r.bottom<2)return;HDC mem=CreateCompatibleDC(dest);H bmp=mem?CreateCompatibleBitmap(dest,r.right,r.bottom):nullptr;H old=bmp?SelectObject(mem,bmp):nullptr;HDC dc=bmp?mem:dest;
  FillRect(dc,&r,white);bool enabled=IsWindowEnabled(h)!=0,focus=GetFocus()==h;DWORD color=enabled?ink:muted;
- if(flatCombo(id)){
-  bool dropped=SendMessageW(h,0x157,0,0)!=0;DWORD bg=!enabled?buttonFill:dropped?pressedFill:flatHover[id]?hoverFill:buttonFill;
+ if(dialogCombo||flatCombo(id)){
+  bool dropped=SendMessageW(h,0x157,0,0)!=0;bool hover=dialogCombo?hovered:flatHover[id];DWORD bg=!enabled?buttonFill:dropped?pressedFill:hover?hoverFill:buttonFill;
   if(!highContrastTheme)color=mgtheme::controlInk(bg,color);rounded(dc,r,px(4),bg,highContrastTheme&&(focus||dropped)?accent:frame);W value[512]{};int n=(int)SendMessageW(h,0x147,0,0);if(n>=0&&SendMessageW(h,0x149,n,0)<512)SendMessageW(h,0x148,n,(LP)value);
   RECT t=r;t.left+=px(8);t.right-=px(28);textFlat(dc,value,t,color);int x=r.right-px(14),y=r.bottom/2;POINT a[]={{x-px(4),y-px(2)},{x,y+px(2)},{x+px(4),y-px(2)}};flatLine(dc,a,3,color,px(1));
  }else if(flatCheck(id)){
-  int size=px(15),y=(r.bottom-size)/2;RECT q{px(1),y,px(1)+size,y+size};bool on=SendMessageW(h,0xf0,0,0)==1;DWORD checkBg=on?accent:flatHover[id]?hoverFill:fieldFill;if(!highContrastTheme)color=mgtheme::controlInk(appFill,color);rounded(dc,q,px(3),checkBg,on||(highContrastTheme&&focus)?accent:frame);
+  int size=px(15),y=(r.bottom-size)/2;RECT q{px(1),y,px(1)+size,y+size};bool on=SendMessageW(h,0xf0,0,0)==1;DWORD checkBg=on?accent:flatHover[id]?hoverFill:highContrastTheme?fieldFill:buttonFill;if(!highContrastTheme)color=mgtheme::controlInk(appFill,color);rounded(dc,q,px(3),checkBg,on||(highContrastTheme&&focus)?accent:frame);
   if(on){POINT tick[]={{q.left+px(3),q.top+px(7)},{q.left+px(6),q.top+px(10)},{q.left+px(12),q.top+px(4)}};flatLine(dc,tick,3,highContrastTheme?accentText:mgtheme::accentControlInk(checkBg),px(2));}
   W s[256];GetWindowTextW(h,s,256);RECT t=r;t.left=q.right+px(7);if(id==ADMINBOX){elevationIcon(dc,t.left,(r.bottom-px(14))/2,color);t.left+=px(adminIconInset);}textFlat(dc,s,t,color);
  }
@@ -258,10 +260,22 @@ static void paintRowCore(DRAWITEM*d){RECT r=d->rect;bool listbox=d->type==2;
  }
  }}if(t.right>t.left)textFlat(d->dc,b,t,rowFg);}
 static void paintRow(DRAWITEM*d);
-static void paintButtonCore(DRAWITEM*d){RECT r=d->rect;bool tab=d->id>=TAB0&&d->id<=TAB2;bool sel=tab&&d->id==TAB0+page;bool primary=d->id==SAVEBTN||d->id==132;bool down=(d->state&1)||flatDown[d->id],focus=(d->state&0x10)!=0;bool enabled=!(d->state&4);DWORD bg=primary?(highContrastTheme?accent:mgtheme::accentControlFill(accent,flatHover[d->id],down)):tab?((sel||flatHover[d->id])?hoverFill:appFill):down?pressedFill:flatHover[d->id]?hoverFill:buttonFill;
+static void paintButtonCore(DRAWITEM*d){
+ RECT r=d->rect;int id=(int)d->id;
+ // Dialogs also use IDs above 163 and may reuse main-window IDs.
+ // Only indexed controls may read the shared hover/down arrays.
+ bool indexed=id>=0&&id<164&&(ctrl(id)==d->hwnd||(settingsWnd&&settingsControls[id]==d->hwnd));
+ bool tab=indexed&&ctrl(id)==d->hwnd&&id>=TAB0&&id<=TAB2;
+ bool sel=tab&&id==TAB0+page;
+ bool hover=indexed&&flatHover[id],down=(d->state&1)||(indexed&&flatDown[id]),focus=(d->state&0x10)!=0;
+ bool enabled=!(d->state&4);
+ // Retain the selected tab underline and bold text. Its resting face
+ // is exactly the same color as a normal button, even when selected.
+ bool primary=highContrastTheme&&(id==SAVEBTN||id==132);
+ DWORD bg=primary?accent:tab?(sel?buttonFill:hover?hoverFill:appFill):!enabled?buttonFill:down?pressedFill:hover?hoverFill:buttonFill;
  FillRect(d->dc,&r,white);if(tab){RECT t=r;t.bottom-=px(3);if(sel||flatHover[d->id])rounded(d->dc,t,px(4),bg,bg,false);if(sel){RECT u=r;u.top=u.bottom-px(2);rounded(d->dc,u,px(1),accent,accent,false);}}else rounded(d->dc,r,px(4),bg,primary?bg:highContrastTheme&&focus?accent:frame);
- W b[256];GetWindowTextW(d->hwnd,b,256);RECT t=r;t.left+=px(tab?6:4);t.right-=px(tab?6:4);HFONT face=sel&&tabBold?tabBold:font;H old=SelectObject(d->dc,face);POINT extent{};GetTextExtentPoint32W(d->dc,b,len(b),&extent);SelectObject(d->dc,old);
- DWORD tc=highContrastTheme?(primary?accentText:enabled?ink:muted):primary?mgtheme::accentControlInk(bg):mgtheme::controlInk(bg,enabled?ink:muted);
+ W b[256];GetWindowTextW(d->hwnd,b,256);RECT t=r;t.left+=px(tab?6:4);t.right-=px(tab?6:4);HFONT nativeFont=(HFONT)SendMessageW(d->hwnd,0x31,0,0);HFONT face=sel&&tabBold?tabBold:nativeFont?nativeFont:font;H old=SelectObject(d->dc,face);POINT extent{};GetTextExtentPoint32W(d->dc,b,len(b),&extent);SelectObject(d->dc,old);
+ DWORD tc=highContrastTheme?(primary?accentText:enabled?ink:muted):mgtheme::controlInk(bg,enabled?ink:muted);
  if(extent.x>t.right-t.left&&t.bottom-t.top>=px(30)){RECT measure=t;measure.bottom=measure.top;H o=SelectObject(d->dc,face);DrawTextW(d->dc,b,-1,&measure,0x400|0x10|0x800|1);SelectObject(d->dc,o);int hh=measure.bottom-measure.top;if(hh<=t.bottom-t.top-px(2)){t.top+=(t.bottom-t.top-hh)/2;textFlat(d->dc,b,t,tc,1|0x10,face);return;}}
  // Anchor tab text at the same left inset for both font weights.
  textFlat(d->dc,b,t,tc,(tab?0:1)|4|0x20|0x8000,face);
@@ -305,8 +319,8 @@ static void paintRow(DRAWITEM*d){
  // leaves it visibly blank until that animation returns to the message loop.
  // Restore the same buffered custom face immediately using the supplied DC.
  // Its native clip region is respected, and the padding matches WM_PAINT.
- if((d->state&0x1000u)&&flatCombo(d->id)){
-  if(d->hwnd&&d->dc)flatFace(d->hwnd,d->dc,d->id);
+ if((d->state&0x1000u)&&(flatCombo(d->id)||isDialogCombo(d->hwnd))){
+  if(d->hwnd&&d->dc){bool dialog=isDialogCombo(d->hwnd);flatFace(d->hwnd,d->dc,d->id,dialog,dialog&&dialogComboHovered(d->hwnd));}
   return;
  }
  // ODA_FOCUS alone changes no pixels in our combo style.
@@ -439,4 +453,35 @@ static void installComboPopup(HWND combo){
  }
  applyComboNativeTheme(info.list);
  applyComboBorderStyle(info.list);
+}
+
+// Modal application/exclusion selectors use their own HWNDs and arbitrary
+// IDs. Give them the same buffered combo face without indexing flatOld or
+// sharing transient hover state with the main editor.
+static constexpr W dialogComboOriginal[]=L"miniGestures.DialogComboOriginal";
+static constexpr W dialogComboHover[]=L"miniGestures.DialogComboHover";
+static bool isDialogCombo(HWND h){return h&&GetPropW(h,dialogComboOriginal)!=nullptr;}
+static bool dialogComboHovered(HWND h){return h&&GetPropW(h,dialogComboHover)!=nullptr;}
+static LR CB dialogComboProc(HWND h,UINT m,WP w,LP l){
+ PROC old=(PROC)GetPropW(h,dialogComboOriginal);if(!old)return DefWindowProcW(h,m,w,l);
+ if(m==0x200&&!dialogComboHovered(h)){
+  if(SetPropW(h,dialogComboHover,PTR(1))){TrackMouse t{sizeof(t),2,h,0};TrackMouseEvent(&t);InvalidateRect(h,nullptr,0);}
+ }else if(m==0x2a3||(m==0x18&&!w)){RemovePropW(h,dialogComboHover);InvalidateRect(h,nullptr,0);}
+ if(m==0x14)return 1;
+ if(m==0xf){PAINT p{};HDC dc=BeginPaint(h,&p);flatFace(h,dc,GetDlgCtrlID(h),true,dialogComboHovered(h));EndPaint(h,&p);return 0;}
+ if(m==0x318){flatFace(h,(HDC)w,GetDlgCtrlID(h),true,dialogComboHovered(h));return 0;}
+ if(m==0x134&&fieldBrush){SetTextColor((HDC)w,ink);SetBkColor((HDC)w,fieldFill);return (LR)fieldBrush;}
+ if(m==0x201||m==0x100||m==0x104||(m==0x14f&&w))installComboPopup(h);
+ if(m==0x82){RemovePropW(h,dialogComboHover);RemovePropW(h,dialogComboOriginal);return CallWindowProcW(old,h,m,w,l);}
+ LR result=CallWindowProcW(old,h,m,w,l);
+ if(m==0x7||m==0x8||m==0xa||m==0xc||m==0x30||m==0x5||m==0x100||m==0x101||m==0x104||m==0x105||m==0x14e||m==0x143||m==0x14b||m==0x14f||m==0x201||m==0x202||m==0x207||m==0x20a||m==0x215)InvalidateRect(h,nullptr,0);
+ if(m==0x7||m==0x8)UpdateWindow(h);
+ return result;
+}
+static void installDialogCombo(HWND h){
+ if(!h||isDialogCombo(h))return;
+ PROC old=(PROC)GetWindowLongPtrW(h,-4);
+ if(!old||!SetPropW(h,dialogComboOriginal,(H)old))return;
+ if(!SetWindowLongPtrW(h,-4,(ip)dialogComboProc)){RemovePropW(h,dialogComboOriginal);return;}
+ installComboPopup(h);InvalidateRect(h,nullptr,0);
 }

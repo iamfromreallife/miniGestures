@@ -7,6 +7,19 @@ constexpr Color gestureBlue=rgb(0,120,212);
 constexpr Palette legacyDark{rgb(32,32,32),rgb(42,42,42),rgb(242,242,242),rgb(180,185,191),rgb(83,83,83),rgb(48,48,48),rgb(63,63,63),rgb(75,75,75),rgb(80,80,80),rgb(53,53,53),gestureBlue,rgb(255,255,255)};
 constexpr bool useDark(int mode,bool systemDark){return mode==2||(mode==0&&systemDark);}
 constexpr Color mix(Color a,Color b,unsigned percent){Color c=0;for(unsigned i=0;i<24;i+=8)c|=((((a>>i)&255)*(100-percent)+((b>>i)&255)*percent+50)/100)<<i;return c;}
+// All ordinary control faces are tinted 15% toward white from the actual
+// application surface. Unlike multiplying RGB channels this also works
+// for black backgrounds and avoids clipping near-white colors.
+constexpr Color buttonSurface(Color background){return mix(background,rgb(255,255,255),15);}
+constexpr void controlSurfaces(Palette& p){
+ p.button=buttonSurface(p.bg);
+ p.hover=mix(p.button,p.ink,5);
+ p.pressed=mix(p.button,p.ink,10);
+}
+static_assert(buttonSurface(rgb(243,243,243))==rgb(245,245,245));
+static_assert(buttonSurface(rgb(32,32,32))==rgb(65,65,65));
+static_assert(buttonSurface(rgb(0,0,0))==rgb(38,38,38));
+static_assert(buttonSurface(rgb(255,255,255))==rgb(255,255,255));
 // WCAG sRGB relative luminance, fixed-point lookup avoids pow() in paint paths.
 constexpr unsigned linearChannel[256]={
  0,304,607,911,1214,1518,1821,2125,2428,2732,3035,3347,3677,4025,4391,4777,
@@ -79,14 +92,15 @@ constexpr bool same(const Palette&a,const Palette&b){return a.bg==b.bg&&a.field=
 // All inputs come from Windows. Derived states are used only when the visual
 // style does not expose a suitable color. Normal dark mode uses legacyDark.
 inline Palette systemPalette(Color face,Color window,Color text,Color gray,Color border,Color highlight,Color highlightText,bool dark,bool contrastMode){
- if(dark&&!contrastMode){Palette p=legacyDark;p.accent=highlight;p.accentText=accentControlInk(highlight);p.selectedShape=selectionHighlight(highlight,p.field,true);return p;}
+ if(dark&&!contrastMode){Palette p=legacyDark;p.accent=highlight;p.accentText=accentControlInk(highlight);p.selectedShape=selectionHighlight(highlight,p.field,true);controlSurfaces(p);return p;}
  if(!contrastMode && (brightness(window)<128)!=dark){face=invert(face);window=invert(window);text=invert(text);gray=invert(gray);border=invert(border);}
  Palette p{face,window,text,gray,border,face,mix(face,text,7),mix(face,text,14),mix(window,highlight,12),mix(face,text,4),highlight,highlightText};
  if(!contrastMode){if(separation(p.bg,p.muted)<65)p.muted=mix(p.bg,p.ink,65);if(separation(p.field,p.frame)<35)p.frame=mix(p.field,p.ink,35);p.accent=highlight;p.accentText=accentControlInk(highlight);p.selectedShape=selectionHighlight(highlight,p.field,dark);}
  else {p.hover=p.pressed=p.category=face;p.selectedShape=window;}
- // Override only the regular light-mode window background. Preserve Windows
- // control colors, the legacy dark palette and accessibility palettes.
+ // Derive the controls only after the actual background is resolved.
+ // Accessibility palettes keep their original Windows colors.
  if(!dark&&!contrastMode)p.bg=rgb(243,243,243);
+ if(!contrastMode)controlSurfaces(p);
  return p;
 }
 }
