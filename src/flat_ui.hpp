@@ -295,6 +295,9 @@ static void paintButton(DRAWITEM*d){
 // rounded selection background, or text to the screen in separate GDI calls.
 // Keep normal list boxes and native combo input/navigation unchanged.
 static void paintRow(DRAWITEM*d){
+ // The animated list body is composited in a single buffer. Suppress
+ // synchronous native item redraws while that preview owns the list.
+ if(d->type==2&&d->hwnd==listPreviewOwner)return;
  if(d->type!=3){paintRowCore(d);return;}
  // ODS_COMBOBOXEDIT denotes the selection field, not a popup row.
  // USER32 can clear this field synchronously during focus transfer, just

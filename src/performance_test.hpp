@@ -163,5 +163,28 @@ static bool centeredShapePreview(){
  P small[]={{10,10},{30,20}};if(!centerDrawingPreview(small,2,line,200,140,16)||line[0].x!=90||line[1].x!=110||line[0].y!=65||line[1].y!=75)return false;
  return true;
 }
-static bool run(){return centeredShapePreview()&&normalization()&&regex()&&runtime()&&raster()&&trailGrowth()&&json()&&hiddenFilesAction()&&localGesturePriority();}
+// Verify all reorder permutations, including an expanded category block.
+static bool animatedListSlots(){
+ for(int n=1;n<=24;++n)for(int first=0;first<n;++first)for(int span=1;span<=n-first;++span)for(int dest=0;dest<=n-span;++dest){
+  bool seen[24]{};int previous=-1;
+  for(int row=0;row<n;++row){
+   int slot=dragSlot(row,first,span,dest);
+   if(slot<0||slot>=n||seen[slot])return false;seen[slot]=true;
+   if(row>=first&&row<first+span){if(slot!=dest+row-first)return false;}
+   else{if(slot<=previous||slot>=dest&&slot<dest+span)return false;previous=slot;}
+   if(first==dest&&slot!=row)return false;
+  }
+ }
+ return true;
+}
+static bool incompleteGestureInput(){
+ Config c;c.enabled=1;c.button=2;c.ng=1;c.sensitivity=75;
+ if(!c.g.reserve(1))return false;
+ auto& g=c.g[0];initgesture(g,1,0);g.button=2;g.trigger=1;g.hotkey='T';g.hotmods=0;g.steps=0;
+ auto*s=buildSnapshot(c);if(!s)return false;
+ bool ok=!s->mouseWanted&&!s->keyWanted&&!s->buttons[2][0]&&!s->keys['T'];release(s);
+ g.steps=1;g.actions[0].type=2;s=buildSnapshot(c);if(!s)return false;
+ ok=ok&&s->mouseWanted&&s->keyWanted&&(s->buttons[2][0]&(1<<1))&&s->keys['T'];release(s);return ok;
+}
+static bool run(){return animatedListSlots()&&incompleteGestureInput()&&centeredShapePreview()&&normalization()&&regex()&&runtime()&&raster()&&trailGrowth()&&json()&&hiddenFilesAction()&&localGesturePriority();}
 }
