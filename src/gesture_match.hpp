@@ -17,7 +17,7 @@ static inline int chooseAtThreshold(const Job&j,int&quality,int threshold,int* c
  if(j.direct){if(c.ng&&c.g[0].steps){quality=100;return 0;}return -1;}
  if(!c.enabled)return -1;
  int pr=profile(c,j.t);if(trace)trace->profileId=pr;
- unsigned excludedTypes=1u<<(j.hotkey?2:1);if(!j.hotkey&&j.trigger>=1&&j.trigger<=4)excludedTypes|=1u<<4;if(!j.hotkey&&j.trigger>=5&&j.trigger<=7)excludedTypes|=1u<<3;
+ unsigned excludedTypes=1u<<(j.hotkey?2:1);if(!j.hotkey&&j.trigger>=1&&j.trigger<=4)excludedTypes|=1u<<4;if(!j.hotkey&&j.trigger>=5)excludedTypes|=1u<<3;
  if(exclusionMask(c,j.t,excludedTypes)){quality=-4;return -1;}
  bool drawn=!j.hotkey&&!j.trigger;
  mgangular::Signature input{};
