@@ -272,8 +272,8 @@ static void paintButtonCore(DRAWITEM*d){
  // Retain the selected tab underline and bold text. Its resting face
  // is exactly the same color as a normal button, even when selected.
  bool primary=highContrastTheme&&(id==SAVEBTN||id==132);
- DWORD bg=primary?accent:tab?(sel?buttonFill:hover?hoverFill:appFill):!enabled?buttonFill:down?pressedFill:hover?hoverFill:buttonFill;
- FillRect(d->dc,&r,white);if(tab){RECT t=r;t.bottom-=px(3);if(sel||flatHover[d->id])rounded(d->dc,t,px(4),bg,bg,false);if(sel){RECT u=r;u.top=u.bottom-px(2);rounded(d->dc,u,px(1),accent,accent,false);}}else rounded(d->dc,r,px(4),bg,primary?bg:highContrastTheme&&focus?accent:frame);
+ DWORD bg=primary?accent:tab?(sel?buttonFill:hover?hoverFill:highContrastTheme?appFill:buttonFill):!enabled?buttonFill:down?pressedFill:hover?hoverFill:buttonFill;
+ FillRect(d->dc,&r,white);if(tab){RECT t=r;t.bottom-=px(3);if(!highContrastTheme||sel||hover)rounded(d->dc,t,px(4),bg,bg,false);if(sel){RECT u=r;u.top=u.bottom-px(2);rounded(d->dc,u,px(1),accent,accent,false);}}else rounded(d->dc,r,px(4),bg,primary?bg:highContrastTheme&&focus?accent:frame);
  W b[256];GetWindowTextW(d->hwnd,b,256);RECT t=r;t.left+=px(tab?6:4);t.right-=px(tab?6:4);HFONT nativeFont=(HFONT)SendMessageW(d->hwnd,0x31,0,0);HFONT face=sel&&tabBold?tabBold:nativeFont?nativeFont:font;H old=SelectObject(d->dc,face);POINT extent{};GetTextExtentPoint32W(d->dc,b,len(b),&extent);SelectObject(d->dc,old);
  DWORD tc=highContrastTheme?(primary?accentText:enabled?ink:muted):mgtheme::controlInk(bg,enabled?ink:muted);
  if(extent.x>t.right-t.left&&t.bottom-t.top>=px(30)){RECT measure=t;measure.bottom=measure.top;H o=SelectObject(d->dc,face);DrawTextW(d->dc,b,-1,&measure,0x400|0x10|0x800|1);SelectObject(d->dc,o);int hh=measure.bottom-measure.top;if(hh<=t.bottom-t.top-px(2)){t.top+=(t.bottom-t.top-hh)/2;textFlat(d->dc,b,t,tc,1|0x10,face);return;}}

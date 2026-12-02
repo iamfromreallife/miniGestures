@@ -43,7 +43,7 @@ static int modalCreateButton=0;static bool dialogOwnerLimited=false;static bool 
 static int appCategory=-1;static int categorySelection=-1;static HWND popup=nullptr,drawCanvas=nullptr;static bool settingsLoading=false;static void openSettingsView();static void closeSettingsView();static void updateSettingsTheme();
 static void updateTrayIcon();
 static void indicatorThemeChanged();
-static constexpr W versionCaption[]=L"by iamfromreallife  v2.1.6";
+static constexpr W versionCaption[]=L"by iamfromreallife  v2.1.7";
 static void failedGestureLabel(W* b,int cap,const W* name,int score){
  static const W* const failed[]={L"Gesture recognition failed",L"Falha no reconhecimento do gesto",L"Error de reconocimiento del gesto",L"Échec de la reconnaissance du geste",L"Gestenerkennung fehlgeschlagen",L"Riconoscimento del gesto non riuscito"};
  static const W* const similar[]={L" — Similar to ",L" — Semelhante a ",L" — Similar a ",L" — Similaire à ",L" — Ähnlich wie ",L" — Simile a "};
@@ -81,7 +81,7 @@ static void themeCaption(HWND h){
  // Windows 11 DWMWA_CAPTION_COLOR: native solid caption, no custom frame.
  // Reset to DWMWA_COLOR_DEFAULT for dark mode and accessibility themes.
  // Other dialogs retain their original native captions.
- if(h==mainwnd||h==settingsWnd){const DWORD color=(!darkTheme&&!highContrast())?RGB(243,243,243):0xffffffffu;f(h,35,&color,sizeof(color));}
+ if(h==mainwnd||h==settingsWnd){const DWORD color=(!darkTheme&&!highContrast())?mgtheme::lightBackground:0xffffffffu;f(h,35,&color,sizeof(color));}
 }
 static void themeNative(HWND h){if(!h)return;using Fn=long(*)(HWND,const W*,const W*);static H ux=LoadLibraryExW(L"uxtheme.dll",nullptr,0x800);static auto f=ux?(Fn)GetProcAddress(ux,"SetWindowTheme"):nullptr;if(f)f(h,darkTheme?L"DarkMode_Explorer":nullptr,nullptr);}
 // System colors are the authoritative light/high-contrast palette. Windows
