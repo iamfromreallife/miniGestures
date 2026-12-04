@@ -606,84 +606,140 @@ extern "C" int WINAPI NativeToggleHiddenFiles(int includeProtected){
     return applied?1:0;
 }
 
-// Refresh the shell view without sending F5, changing folder settings,
-// broadcasting association changes, or restarting Explorer.
+// Stock shell-view Refresh. The desktop view command is 0x7103, NOT
+// the browser/frame command 0xA220 used by the hidden-files action.
+// No F5 injection, focus transfer, association notification or restart.
 namespace {
-bool refreshExplorerDispatch(IDispatch* dispatch,HWND expected,DWORD expectedPid){
-    if(!dispatch)return false;
+constexpr UINT shellViewRefreshCommand=0x7103;
+constexpr UINT shellRefreshTimeoutMs=750;
+// Return values are diagnostic route identifiers (positive=dispatch
+// completed or COM S_OK; negative=failure). A completed WM_COMMAND
+// does not prove that the visual contents have already been refreshed.
+enum RefreshRoute {
+    DesktopViewCommand=1, FolderViewCommand=2,
+    DesktopComRefresh=3, FolderComRefresh=4,
+    ShellUnavailable=-1, CommandFailed=-2, ComUnavailable=-3,
+    ViewUnavailable=-4, TargetChanged=-5, ComRefreshFailed=-6
+};
+bool refreshWindowClass(HWND window,const wchar_t* name){
+    wchar_t cls[64]{};
+    return window&&GetClassNameW(window,cls,64)&&lstrcmpW(cls,name)==0;
+}
+bool refreshWindowIdentity(HWND window,DWORD expectedPid){
+    DWORD pid=0;
+    return window&&expectedPid&&IsWindow(window)&&
+           GetWindowThreadProcessId(window,&pid)&&pid==expectedPid;
+}
+bool desktopViewRoot(HWND window,HWND shell,DWORD pid){
+    HWND root=GetAncestor(window,GA_ROOT);
+    return GetShellWindow()==shell&&refreshWindowIdentity(root,pid)&&
+           (root==shell||refreshWindowClass(root,L"Progman")||
+            refreshWindowClass(root,L"WorkerW"));
+}
+struct RefreshViewSearch {
+    DWORD pid;
+    HWND visible=nullptr,hidden=nullptr;
+    unsigned visibleCount=0,hiddenCount=0;
+};
+BOOL CALLBACK collectRefreshView(HWND window,LPARAM data){
+    auto& found=*reinterpret_cast<RefreshViewSearch*>(data);
+    if(!refreshWindowIdentity(window,found.pid)||
+       !refreshWindowClass(window,L"SHELLDLL_DefView"))return TRUE;
+    if(IsWindowVisible(window)){found.visible=window;++found.visibleCount;}
+    else{found.hidden=window;++found.hiddenCount;}
+    return TRUE;
+}
+BOOL CALLBACK collectDesktopRefreshViews(HWND window,LPARAM data){
+    auto& found=*reinterpret_cast<RefreshViewSearch*>(data);
+    if(refreshWindowIdentity(window,found.pid)&&
+       (refreshWindowClass(window,L"Progman")||refreshWindowClass(window,L"WorkerW")))
+        EnumChildWindows(window,collectRefreshView,data);
+    return TRUE;
+}
+HWND uniqueRefreshView(const RefreshViewSearch& found,bool desktop){
+    if(found.visibleCount==1)return found.visible;
+    if(!found.visibleCount&&desktop&&found.hiddenCount==1)return found.hidden;
+    return nullptr; // Do not guess between tabs or duplicate shell views.
+}
+int sendShellViewRefresh(HWND view,HWND target,DWORD pid,HWND shell,bool folder){
+    if(!refreshWindowIdentity(view,pid)||
+       !refreshWindowClass(view,L"SHELLDLL_DefView")||
+       (folder?(!refreshWindowIdentity(target,pid)||
+                 GetAncestor(view,GA_ROOT)!=target||!IsWindowVisible(view)):
+                !desktopViewRoot(view,shell,pid)))return TargetChanged;
+    DWORD_PTR result=0;
+    // Called only on the action worker. Bound the wait if Explorer is
+    // unresponsive. Never retry a timed-out command: it may have run.
+    if(!SendMessageTimeoutW(view,WM_COMMAND,MAKEWPARAM(shellViewRefreshCommand,0),0,
+          SMTO_BLOCK|SMTO_ABORTIFHUNG|SMTO_ERRORONEXIT,shellRefreshTimeoutMs,&result))
+        return CommandFailed;
+    return folder?FolderViewCommand:DesktopViewCommand;
+}
+int refreshExplorerDispatch(IDispatch* dispatch,HWND target,DWORD pid,HWND shell,bool folder){
+    if(!dispatch)return ViewUnavailable;
     Com<IServiceProvider> provider;
-    if(FAILED(dispatch->QueryInterface(IID_PPV_ARGS(provider.out())))||!provider.p)return false;
+    if(FAILED(dispatch->QueryInterface(IID_PPV_ARGS(provider.out())))||!provider.p)return ViewUnavailable;
     Com<IShellBrowser> browser;
-    if(FAILED(provider->QueryService(SID_STopLevelBrowser,IID_PPV_ARGS(browser.out())))||!browser.p)return false;
+    if(FAILED(provider->QueryService(SID_STopLevelBrowser,IID_PPV_ARGS(browser.out())))||!browser.p)return ViewUnavailable;
     Com<IShellView> view;
-    if(FAILED(browser->QueryActiveShellView(view.out()))||!view.p)return false;
-    HWND viewWindow=nullptr;DWORD pid=0;
-    if(FAILED(view->GetWindow(&viewWindow))||!viewWindow||
-       !GetWindowThreadProcessId(viewWindow,&pid)||pid!=expectedPid)return false;
-    if(expected&&GetAncestor(viewWindow,GA_ROOT)!=expected)return false;
-    return SUCCEEDED(view->Refresh());
+    if(FAILED(browser->QueryActiveShellView(view.out()))||!view.p)return ViewUnavailable;
+    HWND window=nullptr;
+    if(FAILED(view->GetWindow(&window))||!refreshWindowIdentity(window,pid))return ViewUnavailable;
+    if(folder){
+        if(!refreshWindowIdentity(target,pid)||GetAncestor(window,GA_ROOT)!=target||
+           !IsWindowVisible(window))return ViewUnavailable;
+    }else if(!desktopViewRoot(window,shell,pid))return ViewUnavailable;
+    // COM resolves the correct active view on builds with several tabs.
+    // Still prefer the original view command if this is a default view.
+    if(refreshWindowClass(window,L"SHELLDLL_DefView"))
+        return sendShellViewRefresh(window,target,pid,shell,folder);
+    // Non-default namespace views may implement only the documented API.
+    return view->Refresh()==S_OK?(folder?FolderComRefresh:DesktopComRefresh):ComRefreshFailed;
 }
 }
 extern "C" int WINAPI NativeRefreshExplorer(HWND target,DWORD targetPid){
-    // Use the gesture's original Explorer window if it is still valid.
-    // In every other application, refresh the desktop (not that app).
-    wchar_t cls[64]{};
-    DWORD pid=0;
-    const bool folder=target&&IsWindow(target)&&
-        GetWindowThreadProcessId(target,&pid)&&pid==targetPid&&
-        GetClassNameW(target,cls,64)&&
-        (lstrcmpW(cls,L"CabinetWClass")==0||lstrcmpW(cls,L"ExploreWClass")==0);
-    HWND shell=GetShellWindow();DWORD shellPid=0;
-    if(!folder&&(!shell||!GetWindowThreadProcessId(shell,&shellPid)||!shellPid))return 0;
+    const bool folder=refreshWindowIdentity(target,targetPid)&&
+        (refreshWindowClass(target,L"CabinetWClass")||refreshWindowClass(target,L"ExploreWClass"));
+    HWND shell=GetShellWindow();DWORD pid=targetPid;
+    if(!folder&&(!shell||!GetWindowThreadProcessId(shell,&pid)||!pid))return ShellUnavailable;
+
+    // Locate the actual desktop or active folder view without COM in the
+    // ordinary case. EnumChildWindows includes nested WorkerW/DefView
+    // hierarchies. Desktop enumeration is restricted to the shell PID.
+    RefreshViewSearch found{pid};
+    if(folder)EnumChildWindows(target,collectRefreshView,reinterpret_cast<LPARAM>(&found));
+    else EnumWindows(collectDesktopRefreshViews,reinterpret_cast<LPARAM>(&found));
+    HWND view=uniqueRefreshView(found,!folder);
+    if(view)return sendShellViewRefresh(view,target,pid,shell,folder);
+
+    // Fallback when the view is not exposed as a unique default HWND.
+    // Match the active folder view, not an arbitrary background tab.
     ComApartment apartment;
-    if(FAILED(apartment.hr)&&apartment.hr!=RPC_E_CHANGED_MODE)return 0;
+    if(FAILED(apartment.hr)&&apartment.hr!=RPC_E_CHANGED_MODE)return ComUnavailable;
     Com<IShellWindows> windows;
-    if(SUCCEEDED(CoCreateInstance(CLSID_ShellWindows,nullptr,CLSCTX_LOCAL_SERVER,
-                                  IID_PPV_ARGS(windows.out())))&&windows.p){
-        if(folder){
-            long count=0;
-            if(SUCCEEDED(windows->get_Count(&count))){
-                for(long i=0;i<count;++i){
-                    VARIANT index{};index.vt=VT_I4;index.lVal=i;
-                    Com<IDispatch> dispatch;
-                    if(FAILED(windows->Item(index,dispatch.out()))||!dispatch.p)continue;
-                    Com<IWebBrowserApp> browser;
-                    SHANDLE_PTR handle=0;
-                    if(FAILED(dispatch->QueryInterface(IID_PPV_ARGS(browser.out())))||!browser.p||
-                       FAILED(browser->get_HWND(&handle))||
-                       reinterpret_cast<HWND>(handle)!=target)continue;
-                    if(refreshExplorerDispatch(dispatch.p,target,targetPid))return 1;
-                }
-            }
-        }else{
-            VARIANT location{},root{};location.vt=VT_I4;location.lVal=CSIDL_DESKTOP;
-            long desktopHwnd=0;Com<IDispatch> desktop;
-            if(windows->FindWindowSW(&location,&root,SWC_DESKTOP,&desktopHwnd,
-                                      SWFO_NEEDDISPATCH,desktop.out())==S_OK&&
-               GetShellWindow()==shell&&refreshExplorerDispatch(desktop.p,nullptr,shellPid))return 1;
-        }
-    }
-    // Some Explorer builds omit views from ShellWindows. The existing
-    // native refresh command is a targeted fallback, not a keyboard event.
+    if(FAILED(CoCreateInstance(CLSID_ShellWindows,nullptr,CLSCTX_LOCAL_SERVER,
+                              IID_PPV_ARGS(windows.out())))||!windows.p)return ComUnavailable;
     if(folder){
-        DWORD current=0;
-        return IsWindow(target)&&GetWindowThreadProcessId(target,&current)&&
-            current==targetPid&&PostMessageW(target,WM_COMMAND,41504,0)?1:0;
+        long count=0;
+        if(FAILED(windows->get_Count(&count)))return ViewUnavailable;
+        for(long i=0;i<count;++i){
+            VARIANT index{};index.vt=VT_I4;index.lVal=i;
+            Com<IDispatch> dispatch;
+            if(FAILED(windows->Item(index,dispatch.out()))||!dispatch.p)continue;
+            Com<IWebBrowserApp> browser;
+            SHANDLE_PTR handle=0;
+            if(FAILED(dispatch->QueryInterface(IID_PPV_ARGS(browser.out())))||!browser.p||
+               FAILED(browser->get_HWND(&handle))||
+               reinterpret_cast<HWND>(handle)!=target)continue;
+            const int route=refreshExplorerDispatch(dispatch.p,target,pid,shell,true);
+            if(route!=ViewUnavailable)return route;
+        }
+    }else{
+        VARIANT location{},root{};location.vt=VT_I4;location.lVal=CSIDL_DESKTOP;
+        long desktopHwnd=0;Com<IDispatch> desktop;
+        if(windows->FindWindowSW(&location,&root,SWC_DESKTOP,&desktopHwnd,
+                                  SWFO_NEEDDISPATCH,desktop.out())==S_OK&&GetShellWindow()==shell)
+            return refreshExplorerDispatch(desktop.p,nullptr,pid,shell,false);
     }
-    // Desktop's SHELLDLL_DefView hosts the native Refresh menu command.
-    // It can reside under Progman or a top-level WorkerW.
-    if(GetShellWindow()!=shell)return 0;
-    struct DesktopRefresh{DWORD pid;HWND view;};
-    DesktopRefresh found{shellPid,nullptr};
-    EnumWindows([](HWND window,LPARAM data)->BOOL{
-        auto& f=*reinterpret_cast<DesktopRefresh*>(data);DWORD pid=0;
-        if(!GetWindowThreadProcessId(window,&pid)||pid!=f.pid)return TRUE;
-        wchar_t cls[64]{};
-        if(!GetClassNameW(window,cls,64)||
-           (lstrcmpW(cls,L"Progman")!=0&&lstrcmpW(cls,L"WorkerW")!=0))return TRUE;
-        HWND view=FindWindowExW(window,nullptr,L"SHELLDLL_DefView",nullptr);
-        if(!view||!GetWindowThreadProcessId(view,&pid)||pid!=f.pid)return TRUE;
-        f.view=view;return FALSE;
-    },reinterpret_cast<LPARAM>(&found));
-    return found.view&&PostMessageW(found.view,WM_COMMAND,41504,0)?1:0;
+    return ViewUnavailable;
 }
