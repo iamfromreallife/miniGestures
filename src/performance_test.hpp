@@ -115,16 +115,16 @@ static bool json(){
  bool ok=w.ok&&w.n==(int)sizeof(expected)-1&&!memcmp(w.p,expected,sizeof(expected)-1);freep(w.p);return ok;
 }
 // Test registration and runtime packing without changing Explorer settings.
-static bool hiddenFilesAction(){
+static bool nativeExplorerActions(){
  Gesture g{};
- for(int type: {TOGGLE_HIDDEN_FILES_ACTION,TOGGLE_ALL_HIDDEN_FILES_ACTION}){
+ for(int type: {TOGGLE_HIDDEN_FILES_ACTION,TOGGLE_ALL_HIDDEN_FILES_ACTION,REFRESH_EXPLORER_ACTION}){
   Act a{};a.type=type;int index=g.steps;
   if(commitAction(g,-1,a)!=index||g.steps!=index+1||actionGroup(type)!=1||retiredAction(type))return false;
   RuntimeAction packed{};prepareAction(packed,g.actions[index]);
   if(packed.type!=type||defs[type].vk!=0||*defs[type].hint)return false;
   for(int lang=0;lang<6;++lang)if(!*defs[type].name[lang])return false;
  }
- return g.steps==2;
+ return g.steps==3;
 }
 // A near local match must beat an exact inherited global shape, including
 // when diagnostic comparison is enabled. Global fallback, explicit blocks,
@@ -186,5 +186,5 @@ static bool incompleteGestureInput(){
  g.steps=1;g.actions[0].type=2;s=buildSnapshot(c);if(!s)return false;
  ok=ok&&s->mouseWanted&&s->keyWanted&&(s->buttons[2][0]&(1<<1))&&s->keys['T'];release(s);return ok;
 }
-static bool run(){return animatedListSlots()&&incompleteGestureInput()&&centeredShapePreview()&&normalization()&&regex()&&runtime()&&raster()&&trailGrowth()&&json()&&hiddenFilesAction()&&localGesturePriority();}
+static bool run(){return animatedListSlots()&&incompleteGestureInput()&&centeredShapePreview()&&normalization()&&regex()&&runtime()&&raster()&&trailGrowth()&&json()&&nativeExplorerActions()&&localGesturePriority();}
 }

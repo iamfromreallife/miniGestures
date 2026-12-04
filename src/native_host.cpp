@@ -605,3 +605,85 @@ extern "C" int WINAPI NativeToggleHiddenFiles(int includeProtected){
     EnumWindows(refreshHiddenFileWindow,0);
     return applied?1:0;
 }
+
+// Refresh the shell view without sending F5, changing folder settings,
+// broadcasting association changes, or restarting Explorer.
+namespace {
+bool refreshExplorerDispatch(IDispatch* dispatch,HWND expected,DWORD expectedPid){
+    if(!dispatch)return false;
+    Com<IServiceProvider> provider;
+    if(FAILED(dispatch->QueryInterface(IID_PPV_ARGS(provider.out())))||!provider.p)return false;
+    Com<IShellBrowser> browser;
+    if(FAILED(provider->QueryService(SID_STopLevelBrowser,IID_PPV_ARGS(browser.out())))||!browser.p)return false;
+    Com<IShellView> view;
+    if(FAILED(browser->QueryActiveShellView(view.out()))||!view.p)return false;
+    HWND viewWindow=nullptr;DWORD pid=0;
+    if(FAILED(view->GetWindow(&viewWindow))||!viewWindow||
+       !GetWindowThreadProcessId(viewWindow,&pid)||pid!=expectedPid)return false;
+    if(expected&&GetAncestor(viewWindow,GA_ROOT)!=expected)return false;
+    return SUCCEEDED(view->Refresh());
+}
+}
+extern "C" int WINAPI NativeRefreshExplorer(HWND target,DWORD targetPid){
+    // Use the gesture's original Explorer window if it is still valid.
+    // In every other application, refresh the desktop (not that app).
+    wchar_t cls[64]{};
+    DWORD pid=0;
+    const bool folder=target&&IsWindow(target)&&
+        GetWindowThreadProcessId(target,&pid)&&pid==targetPid&&
+        GetClassNameW(target,cls,64)&&
+        (lstrcmpW(cls,L"CabinetWClass")==0||lstrcmpW(cls,L"ExploreWClass")==0);
+    HWND shell=GetShellWindow();DWORD shellPid=0;
+    if(!folder&&(!shell||!GetWindowThreadProcessId(shell,&shellPid)||!shellPid))return 0;
+    ComApartment apartment;
+    if(FAILED(apartment.hr)&&apartment.hr!=RPC_E_CHANGED_MODE)return 0;
+    Com<IShellWindows> windows;
+    if(SUCCEEDED(CoCreateInstance(CLSID_ShellWindows,nullptr,CLSCTX_LOCAL_SERVER,
+                                  IID_PPV_ARGS(windows.out())))&&windows.p){
+        if(folder){
+            long count=0;
+            if(SUCCEEDED(windows->get_Count(&count))){
+                for(long i=0;i<count;++i){
+                    VARIANT index{};index.vt=VT_I4;index.lVal=i;
+                    Com<IDispatch> dispatch;
+                    if(FAILED(windows->Item(index,dispatch.out()))||!dispatch.p)continue;
+                    Com<IWebBrowserApp> browser;
+                    SHANDLE_PTR handle=0;
+                    if(FAILED(dispatch->QueryInterface(IID_PPV_ARGS(browser.out())))||!browser.p||
+                       FAILED(browser->get_HWND(&handle))||
+                       reinterpret_cast<HWND>(handle)!=target)continue;
+                    if(refreshExplorerDispatch(dispatch.p,target,targetPid))return 1;
+                }
+            }
+        }else{
+            VARIANT location{},root{};location.vt=VT_I4;location.lVal=CSIDL_DESKTOP;
+            long desktopHwnd=0;Com<IDispatch> desktop;
+            if(windows->FindWindowSW(&location,&root,SWC_DESKTOP,&desktopHwnd,
+                                      SWFO_NEEDDISPATCH,desktop.out())==S_OK&&
+               GetShellWindow()==shell&&refreshExplorerDispatch(desktop.p,nullptr,shellPid))return 1;
+        }
+    }
+    // Some Explorer builds omit views from ShellWindows. The existing
+    // native refresh command is a targeted fallback, not a keyboard event.
+    if(folder){
+        DWORD current=0;
+        return IsWindow(target)&&GetWindowThreadProcessId(target,&current)&&
+            current==targetPid&&PostMessageW(target,WM_COMMAND,41504,0)?1:0;
+    }
+    // Desktop's SHELLDLL_DefView hosts the native Refresh menu command.
+    // It can reside under Progman or a top-level WorkerW.
+    if(GetShellWindow()!=shell)return 0;
+    struct DesktopRefresh{DWORD pid;HWND view;};
+    DesktopRefresh found{shellPid,nullptr};
+    EnumWindows([](HWND window,LPARAM data)->BOOL{
+        auto& f=*reinterpret_cast<DesktopRefresh*>(data);DWORD pid=0;
+        if(!GetWindowThreadProcessId(window,&pid)||pid!=f.pid)return TRUE;
+        wchar_t cls[64]{};
+        if(!GetClassNameW(window,cls,64)||
+           (lstrcmpW(cls,L"Progman")!=0&&lstrcmpW(cls,L"WorkerW")!=0))return TRUE;
+        HWND view=FindWindowExW(window,nullptr,L"SHELLDLL_DefView",nullptr);
+        if(!view||!GetWindowThreadProcessId(view,&pid)||pid!=f.pid)return TRUE;
+        f.view=view;return FALSE;
+    },reinterpret_cast<LPARAM>(&found));
+    return found.view&&PostMessageW(found.view,WM_COMMAND,41504,0)?1:0;
+}
