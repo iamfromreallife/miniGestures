@@ -1,14 +1,54 @@
 #pragma once
 #include <algorithm>
+#include <new>
 #include "base.hpp"
 #include <stddef.h>
 #include "recognition.hpp"
-constexpr int MAXS=16,legacyMaxShapes=64,MAXA=8;
+constexpr int MAXA=8;
 constexpr int TASK_VIEW_ACTION=34, RETIRED_DELAY_ACTION=46, SHOW_MINIGESTURES_ACTION=62, FIRST_DESKTOP_ACTION=63, LAST_DESKTOP_ACTION=64, RETIRED_ACTION_ID=65, KILL_APP_ACTION=66, BROWSER_HOME_ACTION=67, TOGGLE_HIDDEN_FILES_ACTION=68, TOGGLE_ALL_HIDDEN_FILES_ACTION=69, REFRESH_EXPLORER_ACTION=70, ACTION_COUNT=71;
 static inline bool retiredAction(int type){return type==RETIRED_ACTION_ID||type==RETIRED_DELAY_ACTION;}
 static inline bool elevationAction(int type){return type==23||type==KILL_APP_ACTION;}
 struct Act{int type;W arg[256];};
-struct Gesture{int id,profile,enabled,button,mods,trigger,hotkey,hotmods,sensitivity,count,steps,parallel,preventGlobal;W name[96],folder[96];P samples[MAXS][N];Act actions[MAXA];};
+// Editor-only copy-on-write samples. Runtime snapshots own a flat copy;
+// the input hook never allocates or shares this mutable storage.
+struct ShapeStorage{
+ using Sample=P[N];
+ struct Block{up refs;int capacity;};
+ Block* block=nullptr;
+ static Sample* data(Block* b){return b?reinterpret_cast<Sample*>(b+1):nullptr;}
+ void release(){if(block&&!--block->refs)freep(block);block=nullptr;}
+ ShapeStorage()=default;
+ ShapeStorage(const ShapeStorage& o):block(o.block){if(block)++block->refs;}
+ ShapeStorage& operator=(const ShapeStorage& o){if(this!=&o){if(o.block)++o.block->refs;release();block=o.block;}return *this;}
+ ~ShapeStorage(){release();}
+ int capacity()const{return block?block->capacity:0;}
+ const Sample* data()const{return data(block);}
+ operator const Sample*()const{return data();}
+ const Sample& operator[](int i)const{return data()[i];}
+ // Every write explicitly requests unique storage, and can fail safely.
+ bool reserve(int n){
+  if(n<0)return false;if(!n)return true;
+  int old=capacity();if(block&&block->refs==1&&n<=old)return true;
+  int cap=old?old:1;while(cap<n){if(cap>0x7fffffff/2){cap=n;break;}cap*=2;}
+  if((up)cap>((up)-1-sizeof(Block))/sizeof(Sample))return false;
+  auto* next=(Block*)allocRaw(sizeof(Block)+(up)cap*sizeof(Sample));if(!next)return false;
+  next->refs=1;next->capacity=cap;
+  if(old)memcpy(data(next),data(),(up)old*sizeof(Sample));
+  if(cap>old)memset(data(next)+old,0,(up)(cap-old)*sizeof(Sample));
+  release();block=next;return true;
+ }
+ Sample& write(int i){return data(block)[i];} // requires successful reserve
+};
+struct Gesture{int id,profile,enabled,button,mods,trigger,hotkey,hotmods,sensitivity,count,steps,parallel,preventGlobal;W name[96],folder[96];ShapeStorage samples;Act actions[MAXA];};
+static inline bool validSamples(const Gesture& g){return g.count>=0&&g.count<=g.samples.capacity();}
+static inline bool sameSamples(const Gesture& a,const Gesture& b){
+ return a.count==b.count&&(!a.count||a.samples.data()==b.samples.data()||
+  !memcmp(a.samples.data(),b.samples.data(),(up)a.count*sizeof(P)*N));
+}
+static inline bool sameEditorGesture(const Gesture& a,const Gesture& b){
+ return !memcmp(&a,&b,offsetof(Gesture,samples))&&sameSamples(a,b)&&
+  !memcmp(a.actions,b.actions,sizeof(a.actions));
+}
 // Replace one action without touching neighbors; append uses index -1.
 static inline int commitAction(Gesture& g,int index,const Act& next){if(next.type<0||next.type>=ACTION_COUNT||retiredAction(next.type)||index< -1||index>=g.steps||(index==-1&&g.steps>=MAXA))return -1;if(index==-1)index=g.steps++;g.actions[index]=next;return index;}
 static inline bool hasTrigger(const Gesture&g){return g.hotkey>0||(g.trigger==0?g.count>0:g.trigger>=1&&g.trigger<=7);}
@@ -28,6 +68,25 @@ template<class T> struct Records{
  operator T*(){return p;}operator const T*()const{return p;}
  void swap(Records& o){T*t=p;p=o.p;o.p=t;int n=capacity;capacity=o.capacity;o.capacity=n;}
 };
+// Gesture owns a reference-counted buffer, so it must never be copied
+// with memcpy or memset. Retain the same Records API for all callers.
+template<> struct Records<Gesture>{
+ Gesture* p=nullptr;int capacity=0;
+ Records()=default;Records(const Records&)=delete;Records& operator=(const Records&)=delete;
+ ~Records(){clear();}
+ void clear(){for(int i=0;i<capacity;++i)p[i].~Gesture();freep(p);p=nullptr;capacity=0;}
+ bool reserve(int n){
+  if(n<0)return false;if(n<=capacity)return true;
+  int k=capacity?capacity:1;while(k<n){if(k>0x7fffffff/2){k=n;break;}k*=2;}
+  if((up)k>((up)-1)/sizeof(Gesture))return false;
+  auto* q=(Gesture*)allocRaw(sizeof(Gesture)*(up)k);if(!q)return false;
+  for(int i=0;i<k;++i){new(q+i) Gesture{};if(i<capacity)q[i]=p[i];}
+  clear();p=q;capacity=k;return true;
+ }
+ Gesture& operator[](int i){return p[i];}const Gesture& operator[](int i)const{return p[i];}
+ operator Gesture*(){return p;}operator const Gesture*()const{return p;}
+ void swap(Records& o){std::swap(p,o.p);std::swap(capacity,o.capacity);}
+};
 static inline bool addCount(int a,int b,int& n){if(a<0||b<0||a>0x7ffffffe - b)return false;n=a+b;return true;}
 template<class T> static inline bool reserveMore(Records<T>& r,int count,int add=1){int n;return addCount(count,add,n)&&r.reserve(n);}
 struct Config:ConfigScalars{
@@ -36,7 +95,7 @@ struct Config:ConfigScalars{
  void clear(){blocks.clear();categories.clear();g.clear();a.clear();e.clear();static_cast<ConfigScalars&>(*this)={};}
  void swap(Config& o){ConfigScalars v=*this;static_cast<ConfigScalars&>(*this)=o;static_cast<ConfigScalars&>(o)=v;blocks.swap(o.blocks);categories.swap(o.categories);g.swap(o.g);a.swap(o.a);e.swap(o.e);}
  bool validCounts()const{return nb>=0&&nb<=blocks.capacity&&ng>=0&&ng<=g.capacity&&na>=0&&na<=a.capacity&&ne>=0&&ne<=e.capacity&&nc>=0&&nc<=categories.capacity;}
- bool copyFrom(const Config& o){if(!o.validCounts())return false;Config t;if(!t.g.reserve(o.ng)||!t.a.reserve(o.na)||!t.e.reserve(o.ne)||!t.categories.reserve(o.nc)||!t.blocks.reserve(o.nb))return false;static_cast<ConfigScalars&>(t)=o;if(o.ng)memcpy(t.g.p,o.g.p,sizeof(Gesture)*(up)o.ng);if(o.na)memcpy(t.a.p,o.a.p,sizeof(Rule)*(up)o.na);if(o.ne)memcpy(t.e.p,o.e.p,sizeof(Rule)*(up)o.ne);if(o.nc)memcpy(t.categories.p,o.categories.p,sizeof(Category)*(up)o.nc);if(o.nb)memcpy(t.blocks.p,o.blocks.p,sizeof(GlobalBlock)*(up)o.nb);swap(t);return true;}
+ bool copyFrom(const Config& o){if(!o.validCounts())return false;Config t;if(!t.g.reserve(o.ng)||!t.a.reserve(o.na)||!t.e.reserve(o.ne)||!t.categories.reserve(o.nc)||!t.blocks.reserve(o.nb))return false;static_cast<ConfigScalars&>(t)=o;for(int i=0;i<o.ng;++i)t.g[i]=o.g[i];if(o.na)memcpy(t.a.p,o.a.p,sizeof(Rule)*(up)o.na);if(o.ne)memcpy(t.e.p,o.e.p,sizeof(Rule)*(up)o.ne);if(o.nc)memcpy(t.categories.p,o.categories.p,sizeof(Category)*(up)o.nc);if(o.nb)memcpy(t.blocks.p,o.blocks.p,sizeof(GlobalBlock)*(up)o.nb);swap(t);return true;}
 };
 #include "hotkey.hpp"
 // Cached action operands are used only for canonical, layout-independent VK
@@ -62,12 +121,12 @@ static_assert(offsetof(RuntimeGesture,name)==offsetof(Gesture,name));
 static_assert(offsetof(RuntimeGesture,samples)>=offsetof(Gesture,folder));
 static inline void copyRuntimeGesture(RuntimeGesture& dst,const Gesture& src,P (*&samples)[N],RuntimeAction*& actions){
  memcpy(&dst,&src,offsetof(Gesture,folder));dst.samples=samples;dst.actions=actions;
- if(src.count)memcpy(samples,src.samples,(up)src.count*sizeof(src.samples[0]));
+ if(src.count)memcpy(samples,src.samples.data(),(up)src.count*sizeof(src.samples[0]));
  for(int k=0;k<src.steps;k++)prepareAction(actions[k],src.actions[k]);
  samples+=src.count;actions+=src.steps;
 }
 static inline bool sameRuntimeGesture(const Gesture& src,const RuntimeGesture& dst){
- if(memcmp(&src,&dst,offsetof(Gesture,folder))||(src.count&&memcmp(src.samples,dst.samples,(up)src.count*sizeof(src.samples[0]))))return false;
+ if(memcmp(&src,&dst,offsetof(Gesture,folder))||(src.count&&memcmp(src.samples.data(),dst.samples,(up)src.count*sizeof(src.samples[0]))))return false;
  for(int k=0;k<src.steps;k++)if(memcmp(&src.actions[k],&dst.actions[k],sizeof(Act)))return false;return true;
 }
 struct PreparedRule{mgregex::Program* fields[4];};
@@ -94,7 +153,7 @@ static inline void retain(Snapshot*s){InterlockedIncrement(&s->refs);} static in
 // All offsets remain naturally aligned. Every multiplication is bounded
 // by the validated int record counts and x64 size_t capacity.
 static inline bool runtimePayload(const Config& c,up& shapes,up& actions){
- shapes=actions=0;for(int i=0;i<c.ng;i++){const auto& g=c.g[i];if(g.count<0||g.count>MAXS||g.steps<0||g.steps>MAXA)return false;shapes+=g.count;actions+=g.steps;}return true;
+ shapes=actions=0;for(int i=0;i<c.ng;i++){const auto& g=c.g[i];if(!validSamples(g)||g.steps<0||g.steps>MAXA)return false;if((up)g.count>((up)-1)/sizeof(P)/N-shapes)return false;shapes+=g.count;actions+=g.steps;}return true;
 }
 static inline up snapshotBytes(const Config& c,up shapes,up actions){
  return sizeof(Snapshot)+sizeof(RuntimeGesture)*maxn(1,c.ng)+sizeof(Rule)*((up)c.na+c.ne)+sizeof(GlobalBlock)*(up)c.nb+sizeof(P)*N*shapes+sizeof(RuntimeAction)*actions;
@@ -134,26 +193,27 @@ struct BindingRange{
 // Cache only populated samples, rather than sixteen signatures per gesture.
 static inline void cacheAngular(Snapshot& s,const Snapshot* previous=nullptr){
  const auto& c=s.c;if(c.ng<=0)return;
- up total=0;for(int i=0;i<c.ng;i++){const auto& g=c.g[i];if(g.enabled&&g.steps&&!g.trigger&&g.count>0&&g.count<=MAXS)total+=(up)g.count;}
+ up total=0;for(int i=0;i<c.ng;i++){const auto& g=c.g[i];if(g.enabled&&g.steps&&!g.trigger&&g.count>0)total+=(up)g.count;}
  if(!total||total>((up)-1)/sizeof(mgangular::Signature)||(up)c.ng>((up)-1)/sizeof(up))return;
  auto* offsets=(up*)allocRaw((up)c.ng*sizeof(up));if(!offsets)return;
  auto* signatures=(mgangular::Signature*)allocRaw(total*sizeof(mgangular::Signature));if(!signatures){freep(offsets);return;}
  up at=0;for(int i=0;i<c.ng;i++){
-  const auto& g=c.g[i];offsets[i]=at;if(!g.enabled||!g.steps||g.trigger||g.count<=0||g.count>MAXS)continue;
+  const auto& g=c.g[i];offsets[i]=at;if(!g.enabled||!g.steps||g.trigger||g.count<=0)continue;
   const RuntimeGesture* old=nullptr;up oldOffset=0;
   if(previous&&previous->angular){const auto& p=previous->c;int index=-1;
    if(i<p.ng&&p.g[i].id==g.id)index=i;else for(int j=0;j<p.ng;j++)if(p.g[j].id==g.id){index=j;break;}
-   if(index>=0){const auto& candidate=p.g[index];if(candidate.enabled&&candidate.steps&&!candidate.trigger&&candidate.count>0&&candidate.count<=MAXS){old=&candidate;oldOffset=previous->angularOffsets[index];}}
+   if(index>=0){const auto& candidate=p.g[index];if(candidate.enabled&&candidate.steps&&!candidate.trigger&&candidate.count>0){old=&candidate;oldOffset=previous->angularOffsets[index];}}
   }
   for(int k=0;k<g.count;k++){bool reused=false;
-   if(old){for(int j=0;j<old->count;j++)if(!memcmp(g.samples[k],old->samples[j],sizeof(g.samples[k]))){signatures[at]=previous->angular[oldOffset+j];reused=true;break;}}
-   if(!reused)for(int j=0;j<k;j++)if(!memcmp(g.samples[k],g.samples[j],sizeof(g.samples[k]))){signatures[at]=signatures[offsets[i]+j];reused=true;break;}
+   // Linear reuse for unchanged samples; recompute moved/edited ones.
+   // Avoid the former quadratic scan when a gesture has many shapes.
+   if(old&&k<old->count&&!memcmp(g.samples[k],old->samples[k],sizeof(g.samples[k]))){signatures[at]=previous->angular[oldOffset+k];reused=true;}
    if(!reused)signatures[at]=mgangular::signature(g.samples[k],N);++at;
   }
  }
  s.angularOffsets=offsets;s.angular=signatures;
 }
-static inline Snapshot* buildSnapshot(const Config&c,const Snapshot* previous=nullptr){up shapes=0,actions=0;if(!c.validCounts()||!runtimePayload(c,shapes,actions))return nullptr;auto*s=(Snapshot*)allocRaw(snapshotBytes(c,shapes,actions));if(s){memset(s,0,sizeof(Snapshot));s->refs=1;static_cast<ConfigScalars&>(s->c)=c;s->c.g=(RuntimeGesture*)(s+1);s->c.a=(Rule*)(s->c.g+maxn(1,c.ng));s->c.e=s->c.a+c.na;s->c.blocks=(GlobalBlock*)(s->c.e+c.ne);if(c.nb){memcpy(s->c.blocks,c.blocks.p,sizeof(GlobalBlock)*(up)c.nb);if(c.nb>=8){s->c.sortedBlocks=(GlobalBlock*)allocRaw((up)c.nb*sizeof(GlobalBlock));if(s->c.sortedBlocks){memcpy(s->c.sortedBlocks,c.blocks.p,(up)c.nb*sizeof(GlobalBlock));std::sort(s->c.sortedBlocks,s->c.sortedBlocks+c.nb,[](const GlobalBlock&a,const GlobalBlock&b){return a.profile<b.profile||(a.profile==b.profile&&a.gesture<b.gesture);});}}}auto* sampleStorage=reinterpret_cast<P(*)[N]>(s->c.blocks+c.nb);auto* actionStorage=reinterpret_cast<RuntimeAction*>(sampleStorage+shapes);for(int i=0;i<c.ng;i++)copyRuntimeGesture(s->c.g[i],c.g[i],sampleStorage,actionStorage);if(c.na)memcpy(s->c.a,c.a.p,sizeof(Rule)*c.na);if(c.ne)memcpy(s->c.e,c.e.p,sizeof(Rule)*c.ne);for(int i=0;i<c.na;i++)if(c.a[i].enabled&&(*c.a[i].exe||*c.a[i].cls||*c.a[i].title||*c.a[i].path)){s->rules=true;s->pathRules|=*c.a[i].exe!=0||*c.a[i].path!=0;}for(int i=0;i<c.ne;i++)if(c.e[i].enabled&&(*c.e[i].exe||*c.e[i].cls||*c.e[i].title||*c.e[i].path)){s->rules=true;s->exclusionRules=true;s->pathRules|=*c.e[i].exe!=0||*c.e[i].path!=0;}for(int i=0;i<c.ng;i++){auto&g=c.g[i];if(!g.enabled||!g.steps)continue;if(g.hotkey>0&&g.hotkey<256&&g.hotmods>=0&&g.hotmods<16)s->keys[g.hotkey]|=(u16)(1u<<g.hotmods),s->keyWanted=true;int b=activationButton(c,g);if(b>=1&&b<=5&&g.mods>=0&&g.mods<16&&g.trigger>=0&&g.trigger<8&&(g.trigger||g.count))s->buttons[b][g.mods]|=1<<g.trigger,s->mouseWanted=true;}indexBindings(*s);prepareRules(s->c);cacheAngular(*s,previous);}return s;}
+static inline Snapshot* buildSnapshot(const Config&c,const Snapshot* previous=nullptr){up shapes=0,actions=0;if(!c.validCounts()||!runtimePayload(c,shapes,actions))return nullptr;up bytes=snapshotBytes(c,0,actions);if(shapes>((up)-1-bytes)/(sizeof(P)*N))return nullptr;auto*s=(Snapshot*)allocRaw(bytes+shapes*sizeof(P)*N);if(s){memset(s,0,sizeof(Snapshot));s->refs=1;static_cast<ConfigScalars&>(s->c)=c;s->c.g=(RuntimeGesture*)(s+1);s->c.a=(Rule*)(s->c.g+maxn(1,c.ng));s->c.e=s->c.a+c.na;s->c.blocks=(GlobalBlock*)(s->c.e+c.ne);if(c.nb){memcpy(s->c.blocks,c.blocks.p,sizeof(GlobalBlock)*(up)c.nb);if(c.nb>=8){s->c.sortedBlocks=(GlobalBlock*)allocRaw((up)c.nb*sizeof(GlobalBlock));if(s->c.sortedBlocks){memcpy(s->c.sortedBlocks,c.blocks.p,(up)c.nb*sizeof(GlobalBlock));std::sort(s->c.sortedBlocks,s->c.sortedBlocks+c.nb,[](const GlobalBlock&a,const GlobalBlock&b){return a.profile<b.profile||(a.profile==b.profile&&a.gesture<b.gesture);});}}}auto* sampleStorage=reinterpret_cast<P(*)[N]>(s->c.blocks+c.nb);auto* actionStorage=reinterpret_cast<RuntimeAction*>(sampleStorage+shapes);for(int i=0;i<c.ng;i++)copyRuntimeGesture(s->c.g[i],c.g[i],sampleStorage,actionStorage);if(c.na)memcpy(s->c.a,c.a.p,sizeof(Rule)*c.na);if(c.ne)memcpy(s->c.e,c.e.p,sizeof(Rule)*c.ne);for(int i=0;i<c.na;i++)if(c.a[i].enabled&&(*c.a[i].exe||*c.a[i].cls||*c.a[i].title||*c.a[i].path)){s->rules=true;s->pathRules|=*c.a[i].exe!=0||*c.a[i].path!=0;}for(int i=0;i<c.ne;i++)if(c.e[i].enabled&&(*c.e[i].exe||*c.e[i].cls||*c.e[i].title||*c.e[i].path)){s->rules=true;s->exclusionRules=true;s->pathRules|=*c.e[i].exe!=0||*c.e[i].path!=0;}for(int i=0;i<c.ng;i++){auto&g=c.g[i];if(!g.enabled||!g.steps)continue;if(g.hotkey>0&&g.hotkey<256&&g.hotmods>=0&&g.hotmods<16)s->keys[g.hotkey]|=(u16)(1u<<g.hotmods),s->keyWanted=true;int b=activationButton(c,g);if(b>=1&&b<=5&&g.mods>=0&&g.mods<16&&g.trigger>=0&&g.trigger<8&&(g.trigger||g.count))s->buttons[b][g.mods]|=1<<g.trigger,s->mouseWanted=true;}indexBindings(*s);prepareRules(s->c);cacheAngular(*s,previous);}return s;}
 static inline bool sameRuntimeRule(const Rule& a,const Rule& b){return !memcmp(&a,&b,offsetof(Rule,uiOrder))&&!memcmp(a.name,b.name,offsetof(Rule,folder)-offsetof(Rule,name));}
 static inline bool sameRuntimeConfig(const Config& c,const Snapshot& s){
  const auto& r=s.c;if(c.ng!=r.ng||c.na!=r.na||c.ne!=r.ne||c.nb!=r.nb)return false;
@@ -168,7 +228,7 @@ static inline bool sameRuntimeConfig(const Config& c,const Snapshot& s){
 }
 // Editor Test executes just the selected gesture; do not clone unrelated records.
 static inline Snapshot* buildTestSnapshot(const Config& c,const Gesture& edit){
- if(!c.validCounts()||edit.count<0||edit.count>MAXS||edit.steps<0||edit.steps>MAXA)return nullptr;
+ if(!c.validCounts()||!validSamples(edit)||edit.steps<0||edit.steps>MAXA)return nullptr;
  auto* s=(Snapshot*)allocRaw(sizeof(Snapshot)+sizeof(RuntimeGesture)+(up)edit.count*sizeof(P)*N+(up)edit.steps*sizeof(RuntimeAction));if(!s)return nullptr;
  memset(s,0,sizeof(Snapshot));s->refs=1;static_cast<ConfigScalars&>(s->c)=c;
  s->c.ng=1;s->c.na=s->c.ne=s->c.nb=0;s->c.blocks=nullptr;s->c.g=(RuntimeGesture*)(s+1);s->c.a=s->c.e=(Rule*)(s->c.g+1);
@@ -231,8 +291,8 @@ static inline bool addGlobalBlock(Config&c,int pr,int id){if(blockedGlobal(c,pr,
 static inline void removeGlobalBlocks(Config&c,int pr,int id){int n=0;for(int i=0;i<c.nb;i++){auto b=c.blocks[i];if((pr&&b.profile==pr)||(id&&b.gesture==id))continue;c.blocks[n++]=b;}c.nb=n;}
 static inline bool replaceGlobalBlocks(Config&c,int pr,const int* ids,int count){if(!reserveMore(c.blocks,c.nb,count))return false;removeGlobalBlocks(c,pr,0);for(int i=0;i<count;i++)if(globalExists(c,ids[i])&&!addGlobalBlock(c,pr,ids[i]))return false;return true;}
 static inline bool migrateGlobalBlocks(Config&c){int n=0;for(int i=0;i<c.nb;i++){auto b=c.blocks[i];if(!appExists(c,b.profile)||!globalExists(c,b.gesture))continue;bool duplicate=false;for(int j=0;j<n;j++)if(c.blocks[j].profile==b.profile&&c.blocks[j].gesture==b.gesture){duplicate=true;break;}if(!duplicate)c.blocks[n++]=b;}c.nb=n;for(int i=0;i<c.ng;i++){auto&g=c.g[i];if(g.profile&&appExists(c,g.profile)&&globalExists(c,g.preventGlobal)&&!addGlobalBlock(c,g.profile,g.preventGlobal))return false;g.preventGlobal=0;}return true;}
-static inline void initgesture(Gesture&g,int id,int p){memset(&g,0,sizeof(g));g.id=id;g.profile=p;g.enabled=1;g.button=0;g.sensitivity=75;g.steps=1;cp(g.name,L"New gesture",96);}
-static inline void preset(Gesture&g,const P*p,int n){g.count=normalize(p,n,g.samples[0])?1:0;}
+static inline void initgesture(Gesture&g,int id,int p){g=Gesture{};g.id=id;g.profile=p;g.enabled=1;g.button=0;g.sensitivity=75;g.steps=1;cp(g.name,L"New gesture",96);}
+static inline void preset(Gesture&g,const P*p,int n){g.count=g.samples.reserve(1)&&normalize(p,n,g.samples.write(0))?1:0;}
 static inline void defaults(Config&c){c.clear();c.indicatorSeconds=4;c.version=2;c.layoutRevision=1;c.sensitivity=75;c.enabled=1;c.button=2;c.threshold=6;c.overlay=1;c.trailColor=-1;c.trailWidth=3;c.taskbarGestures=1;c.closeTray=1;c.nextid=1;const W* names[]={L"Maximize window",L"Minimize window",L"Browser back",L"Browser forward",L"Close window",L"Show desktop"};P p[6][3]={{{0,100},{0,0},{0,0}},{{0,0},{0,100},{0,100}},{{100,0},{0,0},{0,0}},{{0,0},{100,0},{100,0}},{{0,0},{100,100},{100,100}},{{0,0},{0,100},{0,0}}};int a[]={1,2,8,9,3,13};if(!c.g.reserve(6))return;for(int i=0;i<6;i++){auto&g=c.g[c.ng++];initgesture(g,c.nextid++,0);cp(g.name,names[i],96);preset(g,p[i],i==5?3:2);g.actions[0].type=a[i];}}
 
 static inline int categoryIndex(const Config&c,int profile,const W*name){for(int i=0;i<c.nc;i++)if(c.categories[i].profile==profile&&eq(c.categories[i].name,name))return i;return -1;}
@@ -244,7 +304,7 @@ struct Conflict{int other=-1,ownShape=-1,otherShape=-1,kind=0;};
 // Drawn shapes are ranked at runtime, never treated as duplicate bindings.
 static inline Conflict pairConflict(const Config&c,const Gesture&g,const Gesture&o,int i){if(!g.enabled||!g.steps||!o.enabled||!o.steps||o.profile!=g.profile)return {};if(g.hotkey&&g.hotkey==o.hotkey&&g.hotmods==o.hotmods)return {i,-1,-1,1};if(g.trigger!=o.trigger||g.trigger==8||g.mods!=o.mods||activationButton(c,g)!=activationButton(c,o))return {};if(g.trigger)return {i,-1,-1,2};return {};}
 static inline Conflict bindingConflict(const Config&c,const Gesture&g,int ignore){if(!g.enabled||!g.steps||(!g.hotkey&&(!g.trigger||g.trigger==8)))return {};for(int i=0;i<c.ng;i++){if(i==ignore)continue;auto f=pairConflict(c,g,c.g[i],i);if(f.other>=0)return f;}return {};}
-static inline void removeBinding(Gesture&g,Conflict f){if(f.kind==1){g.hotkey=g.hotmods=0;if(g.trigger==8||(!g.trigger&&!g.count))g.enabled=0;}else if(f.kind==2){g.trigger=8;if(!g.hotkey)g.enabled=0;}else if(f.kind==3&&f.otherShape>=0&&f.otherShape<g.count){for(int i=f.otherShape;i<g.count-1;i++)memcpy(g.samples[i],g.samples[i+1],sizeof(g.samples[i]));g.count--;if(!g.count&&!g.hotkey)g.enabled=0;}}
+static inline bool removeBinding(Gesture&g,Conflict f){if(f.kind==1){g.hotkey=g.hotmods=0;if(g.trigger==8||(!g.trigger&&!g.count))g.enabled=0;}else if(f.kind==2){g.trigger=8;if(!g.hotkey)g.enabled=0;}else if(f.kind==3&&f.otherShape>=0&&f.otherShape<g.count){if(!g.samples.reserve(g.count))return false;for(int i=f.otherShape;i<g.count-1;i++)memcpy(g.samples.write(i),g.samples[i+1],sizeof(g.samples[i]));g.count--;if(!g.count&&!g.hotkey)g.enabled=0;}return true;}
 
 // Copy all action and binding data, but never introduce an active conflict.
 static inline int pasteGesture(Config& c,const Gesture& source,int profile,int category,bool& disabled){

@@ -31,12 +31,12 @@ static inline int reorderGesture(Config& c,int source,int target,int category,bo
  if(at>old)at--;at=clamp(at,0,n-1);
  if(at==old&&eq(c.g[source].folder,name)){if(inside)c.categories[category].collapsed=0;return source;}
  // Allocate on the heap, not the input/UI thread's stack: Gesture includes templates.
- auto* reordered=(Gesture*)alloc(sizeof(Gesture)*n);if(!reordered)return -1;
+ Records<Gesture> reordered;if(!reordered.reserve(n))return -1;
  for(int i=old;i<n-1;i++)order[i]=order[i+1];
  for(int i=n-1;i>at;i--)order[i]=order[i-1];order[at]=source;
  for(int i=0;i<n;i++)reordered[i]=c.g[order[i]];
  cp(reordered[at].folder,name,96);
  for(int i=0;i<n;i++)c.g[slots[i]]=reordered[i];
- freep(reordered);if(inside)c.categories[category].collapsed=0;
+ if(inside)c.categories[category].collapsed=0;
  return slots[at];
 }

@@ -41,8 +41,8 @@ static bool runtime(){
  Config c;c.enabled=1;c.button=2;c.sensitivity=75;c.ng=32;c.na=2;c.ne=3;c.nb=9;
  if(!c.g.reserve(c.ng)||!c.a.reserve(c.na)||!c.e.reserve(c.ne)||!c.blocks.reserve(c.nb))return false;
  for(int i=0;i<c.ng;i++){auto&g=c.g[i];initgesture(g,i+1,i%3==0?1:i%5==0?2:0);g.button=1+i%5;g.mods=i%4;g.trigger=i%8;g.steps=1+i%MAXA;
-  g.hotkey=i%4==0?'A'+i%26:0;g.hotmods=i%4;g.count=g.trigger==0?1+i%MAXS:0;
-  for(int k=0;k<g.count;k++){P points[3]={{0,0},{80+k,10-i},{80+k+(i%2?40:-40),80+i}};if(!normalize(points,3,g.samples[k]))return false;}
+  g.hotkey=i%4==0?'A'+i%26:0;g.hotmods=i%4;g.count=g.trigger==0?1+i%128:0;if(!g.samples.reserve(g.count))return false;
+  for(int k=0;k<g.count;k++){P points[3]={{0,0},{80+k,10-i},{80+k+(i%2?40:-40),80+i}};if(!normalize(points,3,g.samples.write(k)))return false;}
   for(int k=0;k<g.steps;k++){g.actions[k].type=0;cp(g.actions[k].arg,L"Ctrl+VK65",256);}
  }
  c.a[0]={};c.a[0].id=1;c.a[0].enabled=c.a[0].inherit=1;cp(c.a[0].exe,L"re:^chrome[.]exe$",260);
@@ -135,8 +135,8 @@ static bool localGesturePriority(){
  c.a[0]={};c.a[0].id=1;c.a[0].enabled=c.a[0].inherit=1;cp(c.a[0].exe,L"brave.exe",260);
  initgesture(c.g[0],10,0);initgesture(c.g[1],20,1);
  P upShape[]={{0,100},{0,0}},slanted[]={{0,100},{10,0}},opposite[]={{0,0},{0,100}};
- for(int i=0;i<2;++i){c.g[i].count=1;c.g[i].actions[0].type=i?10:2;}
- if(!normalize(upShape,2,c.g[0].samples[0])||!normalize(slanted,2,c.g[1].samples[0]))return false;
+ for(int i=0;i<2;++i){c.g[i].count=1;if(!c.g[i].samples.reserve(1))return false;c.g[i].actions[0].type=i?10:2;}
+ if(!normalize(upShape,2,c.g[0].samples.write(0))||!normalize(slanted,2,c.g[1].samples.write(0)))return false;
  auto check=[&](const W* exe,int expected,bool compareScores=false){
   auto* snap=buildSnapshot(c);if(!snap)return false;
   Job j{};j.s=snap;j.button=2;j.p=upShape;j.n=2;cp(j.t.exe,exe,520);
@@ -148,10 +148,10 @@ static bool localGesturePriority(){
   release(snap);return ok;
  };
  if(!check(L"brave.exe",1,true)||!check(L"other.exe",0))return false;
- if(!normalize(opposite,2,c.g[1].samples[0])||!check(L"brave.exe",0))return false;
+ if(!normalize(opposite,2,c.g[1].samples.write(0))||!check(L"brave.exe",0))return false;
  c.nb=1;c.blocks[0]={1,10};if(!check(L"brave.exe",-1))return false;
  c.nb=0;c.a[0].inherit=0;if(!check(L"brave.exe",-1))return false;
- return normalize(slanted,2,c.g[1].samples[0])&&check(L"brave.exe",1);
+ return normalize(slanted,2,c.g[1].samples.write(0))&&check(L"brave.exe",1);
 }
 static bool centeredShapePreview(){
  const P shape[]={{-1900,110},{-1700,310},{-1500,110}};
@@ -186,5 +186,28 @@ static bool incompleteGestureInput(){
  g.steps=1;g.actions[0].type=2;s=buildSnapshot(c);if(!s)return false;
  ok=ok&&s->mouseWanted&&s->keyWanted&&(s->buttons[2][0]&(1<<1))&&s->keys['T'];release(s);return ok;
 }
-static bool run(){return animatedListSlots()&&incompleteGestureInput()&&centeredShapePreview()&&normalization()&&regex()&&runtime()&&raster()&&trailGrowth()&&json()&&nativeExplorerActions()&&localGesturePriority();}
+static bool manyShapes(){
+ Config c;c.enabled=1;c.button=2;c.sensitivity=75;c.ng=1;
+ if(!c.g.reserve(1))return false;
+ auto& g=c.g[0];initgesture(g,1,0);g.button=2;g.actions[0].type=2;
+ constexpr int count=257;P down[]={{0,0},{0,100}},upShape[]={{0,100},{0,0}};
+ for(int i=0;i<count;++i){
+  if(!g.samples.reserve(i+1)||!normalize(i==count-1?upShape:down,2,g.samples.write(i)))return false;++g.count;
+ }
+ Config copied;if(!copied.copyFrom(c)||!sameEditorGesture(copied.g[0],g))return false;
+ if(!copied.g[0].samples.reserve(count)||!normalize(down,2,copied.g[0].samples.write(count-1)))return false;
+ if(sameSamples(copied.g[0],g)||sameShape(g.samples[count-1],g.samples[count-2]))return false;
+ auto*s=buildSnapshot(c);if(!s)return false;
+ Job j{};j.s=s;j.button=2;j.p=upShape;j.n=2;int q=0;bool ok=s->c.g[0].count==count&&choose(j,q)==0&&q==100&&sameRuntimeGesture(g,s->c.g[0]);release(s);
+ // Import the existing JSON sample format without truncating at 16 or 64.
+ char* b=(char*)allocRaw(configInitial);if(!b)return false;Writer w{b,0,configInitial,true};
+ w.raw("{\"samples\":[");for(int i=0;i<count;++i){if(i)w.ch(',');w.ch('[');for(int k=0;k<N;++k){if(k)w.ch(',');w.integer(g.samples[i][k].x);w.ch(',');w.integer(g.samples[i][k].y);}w.ch(']');}w.raw("]}");
+ Gesture decoded{};if(w.ok){Reader r{w.p,w.p+w.n};readGesture(r,decoded);ok=ok&&r.ok&&sameSamples(g,decoded);}else ok=false;freep(w.p);
+ auto grid=mgcards::scrollable(350,170,count,3,4,82,72,10000);
+ if(grid.maxScroll()<=0||grid.scroll!=grid.maxScroll()||grid.end()!=count)return false;
+ auto cell=grid.card(count-1);if(grid.hit((cell.left+cell.right)/2,(cell.top+cell.bottom)/2)!=count-1)return false;
+ auto selection=mgcards::range(count,20,count-1);if(!mgcards::selected(selection,256)||mgcards::selected(selection,19))return false;
+ auto toggled=mgcards::click(selection,count,20,256,true,false);return ok&&!mgcards::selected(toggled,256)&&mgcards::selected(toggled,128);
+}
+static bool run(){return manyShapes()&&animatedListSlots()&&incompleteGestureInput()&&centeredShapePreview()&&normalization()&&regex()&&runtime()&&raster()&&trailGrowth()&&json()&&nativeExplorerActions()&&localGesturePriority();}
 }

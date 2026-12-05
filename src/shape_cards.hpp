@@ -1,16 +1,22 @@
 #pragma once
+#include <vector>
+#include <algorithm>
 // A compact, DPI-independent card grid. The same geometry drives paint and hit testing.
 namespace mgcards {
 struct Rect { int left,top,right,bottom; };
 inline int smaller(int a,int b){return a<b?a:b;}
 struct Grid {
- int columns=0,width=0,height=0,gap=0,pad=0,count=0;
+ int columns=0,width=0,height=0,gap=0,pad=0,count=0,scroll=0,visibleRows=0;
+ int rows()const{return columns&&count?1+(count-1)/columns:0;}
+ int maxScroll()const{return rows()>visibleRows?rows()-visibleRows:0;}
+ int first()const{return columns?scroll*columns:0;}
+ int end()const{long long n=(static_cast<long long>(scroll)+visibleRows+1)*columns;return n<count?(int)n:count;}
  Rect card(int i) const {
-  int x=pad+(i%columns)*(width+gap),y=pad+(i/columns)*(height+gap);
+  int x=pad+(i%columns)*(width+gap),y=pad+(i/columns-scroll)*(height+gap);
   return {x,y,x+width,y+height};
  }
  int hit(int x,int y) const {
-  for(int i=0;i<count;i++){auto r=card(i);if(x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom)return i;}
+  for(int i=first();i<end();i++){auto r=card(i);if(x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom)return i;}
   return -1;
  }
 };
@@ -28,31 +34,39 @@ inline Grid fit(int width,int height,int count,int pad,int gap,int maxW,int maxH
    result.columns=columns;result.width=w;result.height=h;result.count=count;best=score;
   }
  }
- return result;
+ result.visibleRows=result.rows();return result;
 }
-// At most 16 cards. Selection bits are independent of card geometry.
-using Mask=unsigned;
-inline Mask bit(int i){return i>=0&&i<16?1u<<i:0u;}
-inline Mask all(int count){return count<=0?0u:count>=16?0xffffu:(1u<<count)-1u;}
-inline Mask range(int first,int last){
- if(first>last){int t=first;first=last;last=t;}
- Mask m=0;for(int i=first;i<=last;i++)m|=bit(i);return m;
+// Large collections keep readable cards and scroll in whole rows.
+inline Grid scrollable(int width,int height,int count,int pad,int gap,int maxW,int maxH,int scroll){
+ Grid g{};g.pad=pad;g.gap=gap;
+ if(count<=0||width<=2*pad||height<=2*pad)return g;
+ if(count<=16)return fit(width,height,count,pad,gap,maxW,maxH);
+ g.count=count;g.width=smaller(maxW,width-2*pad);g.height=smaller(maxH,height-2*pad);
+ g.columns=smaller(count,(width-2*pad+gap)/(g.width+gap));if(g.columns<1)g.columns=1;
+ g.visibleRows=(height-2*pad+gap)/(g.height+gap);if(g.visibleRows<1)g.visibleRows=1;
+ g.scroll=scroll<0?0:smaller(scroll,g.maxScroll());return g;
 }
-inline Rect box(int x1,int y1,int x2,int y2){
- return {smaller(x1,x2),smaller(y1,y2),x1>x2?x1:x2,y1>y2?y1:y2};
+inline Rect box(int x1,int y1,int x2,int y2){return {smaller(x1,x2),smaller(y1,y2),x1>x2?x1:x2,y1>y2?y1:y2};}
+using Selection=std::vector<unsigned char>;
+inline bool selected(const Selection& s,int i){return i>=0&&(size_t)i<s.size()&&s[i]!=0;}
+inline bool any(const Selection& s){for(auto b:s)if(b)return true;return false;}
+inline Selection single(int count,int i){Selection s(count,0);if(i>=0&&i<count)s[i]=1;return s;}
+inline Selection all(int count){return Selection(count,1);}
+inline Selection range(int count,int first,int last){
+ Selection s(count,0);if(first>last)std::swap(first,last);
+ for(int i=first<0?0:first;i<count&&i<=last;++i)s[i]=1;return s;
 }
-inline Mask intersecting(const Grid& grid,Rect r){
- Mask result=0;for(int i=0;i<grid.count;i++){auto q=grid.card(i);
-  if(q.left<r.right&&q.right>r.left&&q.top<r.bottom&&q.bottom>r.top)result|=bit(i);
- }return result;
+inline Selection click(const Selection& base,int count,int anchor,int hit,bool ctrl,bool shift){
+ if(hit<0)return ctrl||shift?base:Selection(count,0);
+ if(shift){auto s=range(count,anchor<0?hit:anchor,hit);if(ctrl)for(int i=0;i<count;++i)s[i]|=selected(base,i);return s;}
+ if(ctrl){auto s=base;s.resize(count);s[hit]^=1;return s;}
+ return single(count,hit);
 }
-inline Mask click(Mask base,int anchor,int hit,bool ctrl,bool shift){
- if(hit<0)return ctrl||shift?base:0u;
- if(shift){Mask r=range(anchor<0?hit:anchor,hit);return ctrl?base|r:r;}
- return ctrl?base^bit(hit):bit(hit);
+inline Selection marquee(const Selection& base,const Grid& grid,Rect r,bool ctrl,bool shift){
+ Selection s=(ctrl||shift)?base:Selection{};s.resize(grid.count);
+ for(int i=grid.first();i<grid.end();++i){auto q=grid.card(i);
+  if(q.left<r.right&&q.right>r.left&&q.top<r.bottom&&q.bottom>r.top)s[i]=ctrl&&!shift?!selected(base,i):1;
+ }return s;
 }
-inline Mask marquee(Mask base,Mask hits,bool ctrl,bool shift){
- return ctrl?(shift?base|hits:base^hits):shift?base|hits:hits;
-}
-
+inline unsigned testMask(const Selection& s){unsigned n=0;for(int i=0;i<32&&(size_t)i<s.size();++i)if(s[i])n|=1u<<i;return n;}
 }

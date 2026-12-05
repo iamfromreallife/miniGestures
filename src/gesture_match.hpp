@@ -35,7 +35,7 @@ static inline int chooseAtThreshold(const Job&j,int&quality,int threshold,int* c
    else if(activationButton(c,g)!=j.button||g.mods!=j.mods||g.trigger!=j.trigger)continue;
    int s=100;long long rank=0;
    if(drawn){
-    if(g.count<=0||g.count>MAXS)continue;
+    if(g.count<=0)continue;
     // Every saved shape is an independent alternative for the same action.
     // Compare all populated samples, retaining the highest angular score.
     double similarity=-1;
