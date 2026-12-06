@@ -186,7 +186,9 @@ static bool incompleteGestureInput(){
  g.steps=1;g.actions[0].type=2;s=buildSnapshot(c);if(!s)return false;
  ok=ok&&s->mouseWanted&&s->keyWanted&&(s->buttons[2][0]&(1<<1))&&s->keys['T'];release(s);return ok;
 }
+static int manyShapesStage=1;
 static bool manyShapes(){
+ manyShapesStage=1;
  Config c;c.enabled=1;c.button=2;c.sensitivity=75;c.ng=1;
  if(!c.g.reserve(1))return false;
  auto& g=c.g[0];initgesture(g,1,0);g.button=2;g.actions[0].type=2;
@@ -194,20 +196,97 @@ static bool manyShapes(){
  for(int i=0;i<count;++i){
   if(!g.samples.reserve(i+1)||!normalize(i==count-1?upShape:down,2,g.samples.write(i)))return false;++g.count;
  }
+ manyShapesStage=2;
  Config copied;if(!copied.copyFrom(c)||!sameEditorGesture(copied.g[0],g))return false;
+ manyShapesStage=3;
  if(!copied.g[0].samples.reserve(count)||!normalize(down,2,copied.g[0].samples.write(count-1)))return false;
  if(sameSamples(copied.g[0],g)||sameShape(g.samples[count-1],g.samples[count-2]))return false;
+ manyShapesStage=4;
  auto*s=buildSnapshot(c);if(!s)return false;
- Job j{};j.s=s;j.button=2;j.p=upShape;j.n=2;int q=0;bool ok=s->c.g[0].count==count&&choose(j,q)==0&&q==100&&sameRuntimeGesture(g,s->c.g[0]);release(s);
+ Job j{};j.s=s;j.button=2;j.p=upShape;j.n=2;int q=0;bool ok=s->c.g[0].count==count&&choose(j,q)==0&&q==100&&sameRuntimeGesture(g,s->c.g[0]);release(s);if(!ok)return false;
+ manyShapesStage=5;
  // Import the existing JSON sample format without truncating at 16 or 64.
  char* b=(char*)allocRaw(configInitial);if(!b)return false;Writer w{b,0,configInitial,true};
  w.raw("{\"samples\":[");for(int i=0;i<count;++i){if(i)w.ch(',');w.ch('[');for(int k=0;k<N;++k){if(k)w.ch(',');w.integer(g.samples[i][k].x);w.ch(',');w.integer(g.samples[i][k].y);}w.ch(']');}w.raw("]}");
- Gesture decoded{};if(w.ok){Reader r{w.p,w.p+w.n};readGesture(r,decoded);ok=ok&&r.ok&&sameSamples(g,decoded);}else ok=false;freep(w.p);
+ Gesture decoded{};if(w.ok){Reader r{w.p,w.p+w.n};readGesture(r,decoded);ok=ok&&r.ok&&sameSamples(g,decoded);}else ok=false;freep(w.p);if(!ok)return false;
+ manyShapesStage=6;
  auto grid=mgcards::scrollable(350,170,count,3,4,82,72,10000);
  if(grid.maxScroll()<=0||grid.scroll!=grid.maxScroll()||grid.end()!=count)return false;
  auto cell=grid.card(count-1);if(grid.hit((cell.left+cell.right)/2,(cell.top+cell.bottom)/2)!=count-1)return false;
+ manyShapesStage=7;
  auto selection=mgcards::range(count,20,count-1);if(!mgcards::selected(selection,256)||mgcards::selected(selection,19))return false;
  auto toggled=mgcards::click(selection,count,20,256,true,false);return ok&&!mgcards::selected(toggled,256)&&mgcards::selected(toggled,128);
 }
-static bool run(){return manyShapes()&&animatedListSlots()&&incompleteGestureInput()&&centeredShapePreview()&&normalization()&&regex()&&runtime()&&raster()&&trailGrowth()&&json()&&nativeExplorerActions()&&localGesturePriority();}
+// A distinct exit code identifies the failed assertion group. No checks are skipped.
+// Deterministic equivalence checks: no wall-clock thresholds or flaky timings.
+static bool angularPruning(){
+ u32 seed=0x5ca19u;
+ auto randAngle=[&](){return (double)(random(seed)>>8)/16777215.0*(2*mgangular::pi)-mgangular::pi;};
+ for(int trial=0;trial<2048;++trial){
+  mgangular::Signature a{},b{};a.valid=b.valid=true;
+  for(int i=0;i<mgangular::segments;++i){
+   a.angle[i]=randAngle();b.angle[i]=trial%2?randAngle():a.angle[i]+randAngle()*0.03;
+   if(b.angle[i]>mgangular::pi)b.angle[i]-=2*mgangular::pi;
+   if(b.angle[i]<-mgangular::pi)b.angle[i]+=2*mgangular::pi;
+  }
+  const double want=mgangular::similarity(a,b);
+  const double floors[]={-1,75,89.999,90,95,99,100,want,std::nextafter(want,0.0),std::nextafter(want,101.0)};
+  for(double floor:floors){double got=mgangular::similarityAbove(a,b,floor);if(got!=want&&!(got==-1&&want<=floor))return false;}
+  mgangular::Signature invalid{};if(mgangular::similarityAbove(a,invalid,95)!=-1)return false;
+ }
+ // Verify the exact best score for entire sets of alternatives, not only
+ // individual comparisons. Include both near matches and unrelated shapes.
+ for(int trial=0;trial<128;++trial){
+  mgangular::Signature input{};input.valid=true;for(auto& x:input.angle)x=randAngle();
+  double reference=-1,fast=-1;
+  for(int k=0;k<257;++k){mgangular::Signature candidate{};candidate.valid=true;
+   for(int i=0;i<mgangular::segments;++i){double angle=k%7?randAngle():input.angle[i]+randAngle()*0.02;
+    if(angle>mgangular::pi)angle-=2*mgangular::pi;if(angle< -mgangular::pi)angle+=2*mgangular::pi;candidate.angle[i]=angle;}
+   double old=mgangular::similarity(input,candidate),now=mgangular::similarityAbove(input,candidate,fast);
+   if(old>reference)reference=old;if(now>fast)fast=now;
+   if(reference!=fast)return false;
+  }
+ }
+ return true;
+}
+static bool directCardHit(){
+ u32 seed=0x7ab41u;
+ for(int trial=0;trial<256;++trial){
+  mgcards::Grid g;g.columns=1+random(seed)%20;g.width=1+random(seed)%100;g.height=1+random(seed)%100;g.gap=random(seed)%16;g.pad=random(seed)%20;g.count=1+random(seed)%5000;g.visibleRows=1+random(seed)%30;g.scroll=random(seed)%(g.maxScroll()+1);
+  auto reference=[&](int x,int y){for(int i=g.first();i<g.end();++i){auto r=g.card(i);if(x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom)return i;}return -1;};
+  for(int k=0;k<256;++k){int x=(int)(random(seed)%(g.columns*(g.width+g.gap)+2*g.pad+10))-5,y=(int)(random(seed)%((g.visibleRows+1)*(g.height+g.gap)+2*g.pad+10))-5;if(g.hit(x,y)!=reference(x,y))return false;}
+  for(int i=g.first();i<g.end();++i){auto r=g.card(i);const int xs[]={r.left-1,r.left,r.right-1,r.right},ys[]={r.top-1,r.top,r.bottom-1,r.bottom};for(int x:xs)for(int y:ys)if(g.hit(x,y)!=reference(x,y))return false;}
+ }
+ return true;
+}
+static bool repeatedAngularCache(){
+ Config c;c.enabled=1;c.button=2;c.sensitivity=75;c.ng=1;
+ if(!c.g.reserve(1))return false;auto& g=c.g[0];initgesture(g,1,0);g.button=2;g.actions[0].type=2;
+ g.count=257;if(!g.samples.reserve(g.count))return false;
+ P down[]={{0,0},{0,100}},upShape[]={{0,100},{0,0}};
+ for(int k=0;k<g.count;++k)if(!normalize(k<128?down:upShape,2,g.samples.write(k)))return false;
+ auto check=[&](Snapshot* s){if(!s||!s->angular||!s->angularOffsets)return false;
+  for(int k=0;k<g.count;++k){auto want=mgangular::signature(g.samples[k],N);const auto& got=s->angular[s->angularOffsets[0]+k];if(want.valid!=got.valid||memcmp(want.angle,got.angle,sizeof(want.angle)))return false;}return true;};
+ auto* first=buildSnapshot(c);if(!check(first)){release(first);return false;}
+ if(!g.samples.reserve(g.count)||!normalize(upShape,2,g.samples.write(1))){release(first);return false;}
+ auto* changed=buildSnapshot(c,first);bool ok=check(changed);release(changed);release(first);return ok;
+}
+static int run(){
+ if(!angularPruning())return 42;
+ if(!directCardHit())return 43;
+ if(!repeatedAngularCache())return 44;
+ if(!manyShapes())return 20+manyShapesStage;
+ if(!animatedListSlots())return 31;
+ if(!incompleteGestureInput())return 32;
+ if(!centeredShapePreview())return 33;
+ if(!normalization())return 34;
+ if(!regex())return 35;
+ if(!runtime())return 36;
+ if(!raster())return 37;
+ if(!trailGrowth())return 38;
+ if(!json())return 39;
+ if(!nativeExplorerActions())return 40;
+ if(!localGesturePriority())return 41;
+ return 0;
+}
 }

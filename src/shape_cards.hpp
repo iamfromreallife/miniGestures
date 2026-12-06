@@ -16,8 +16,18 @@ struct Grid {
   return {x,y,x+width,y+height};
  }
  int hit(int x,int y) const {
-  for(int i=first();i<end();i++){auto r=card(i);if(x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom)return i;}
-  return -1;
+  // Retain the old scan for unusual geometry (including overlapping cards).
+  if(columns<=0||width<=0||height<=0||count<=0||gap<0||scroll<0){
+   for(int i=first();i<end();i++){auto r=card(i);if(x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom)return i;}
+   return -1;
+  }
+  const long long dx=(long long)x-pad,dy=(long long)y-pad;
+  if(dx<0||dy<0)return -1;
+  const long long sx=(long long)width+gap,sy=(long long)height+gap;
+  const long long col=dx/sx,row=dy/sy;
+  if(col>=columns||dx%sx>=width||dy%sy>=height||row>visibleRows)return -1;
+  const long long index=(row+scroll)*columns+col;
+  return index<count?(int)index:-1;
  }
 };
 inline Grid fit(int width,int height,int count,int pad,int gap,int maxW,int maxH){
@@ -58,7 +68,7 @@ inline Selection range(int count,int first,int last){
 }
 inline Selection click(const Selection& base,int count,int anchor,int hit,bool ctrl,bool shift){
  if(hit<0)return ctrl||shift?base:Selection(count,0);
- if(shift){auto s=range(count,anchor<0?hit:anchor,hit);if(ctrl)for(int i=0;i<count;++i)s[i]|=selected(base,i);return s;}
+ if(shift){auto s=range(count,anchor<0?hit:anchor,hit);if(ctrl)for(int i=0;i<count;++i)s[i]=static_cast<unsigned char>(s[i]!=0||selected(base,i));return s;}
  if(ctrl){auto s=base;s.resize(count);s[hit]^=1;return s;}
  return single(count,hit);
 }

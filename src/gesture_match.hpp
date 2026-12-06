@@ -40,8 +40,8 @@ static inline int chooseAtThreshold(const Job&j,int&quality,int threshold,int* c
     // Compare all populated samples, retaining the highest angular score.
     double similarity=-1;
     for(int k=0;k<g.count;k++){
-     const double score=j.s->angular?mgangular::similarity(input,j.s->angular[j.s->angularOffsets[i]+k]):
-       mgangular::similarity(input,mgangular::signature(g.samples[k],N));
+     const double score=j.s->angular?mgangular::similarityAbove(input,j.s->angular[j.s->angularOffsets[i]+k],similarity):
+       mgangular::similarityAbove(input,mgangular::signature(g.samples[k],N),similarity);
      if(score>similarity)similarity=score;
      if(similarity==100)break;
     }

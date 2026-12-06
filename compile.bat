@@ -24,7 +24,7 @@ set "CL="
 set "_CL_="
 set "LINK="
 set "_LINK_="
-echo Building miniGestures 2.1.13 (native C++ x64)...
+echo Building miniGestures 2.1.15 (native C++ x64)...
 cl.exe /nologo /c /std:c++17 /utf-8 /O2 /MT /EHsc /GS /guard:cf /W3 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"build\core.obj" "src\main.cpp"
 if errorlevel 1 goto fail
 cl.exe /nologo /c /std:c++17 /utf-8 /O2 /MT /EHsc /GS /guard:cf /W3 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"build\native_host.obj" "src\native_host.cpp"
@@ -36,7 +36,9 @@ link.exe /nologo /MACHINE:X64 /SUBSYSTEM:WINDOWS /OUT:"build\miniGestures.exe" /
 if errorlevel 1 goto fail
 echo Running headless performance regression checks...
 start "" /wait "build\miniGestures.exe" --performance-self-test
-if errorlevel 1 goto fail
+set "MG_TEST_RESULT=%ERRORLEVEL%"
+if not "%MG_TEST_RESULT%"=="0" goto testfailed
+echo All performance regression checks passed.
 copy /Y "build\miniGestures.exe" "miniGestures.exe" >nul
 if errorlevel 1 goto fail
 echo.
@@ -44,6 +46,31 @@ echo BUILD SUCCEEDED: "%CD%\miniGestures.exe"
 echo No Go, Python, CMake or separately installed VC redistributable is required.
 if /I not "%~1"=="--no-pause" pause
 exit /b 0
+:testfailed
+echo ERROR: Performance self-test returned %MG_TEST_RESULT%.
+if "%MG_TEST_RESULT%"=="3" echo Failed: Windows API initialization.
+if "%MG_TEST_RESULT%"=="21" echo Failed: manyShapes - allocation or normalization.
+if "%MG_TEST_RESULT%"=="22" echo Failed: manyShapes - editor copy comparison.
+if "%MG_TEST_RESULT%"=="23" echo Failed: manyShapes - copy-on-write isolation.
+if "%MG_TEST_RESULT%"=="24" echo Failed: manyShapes - runtime snapshot or recognition.
+if "%MG_TEST_RESULT%"=="25" echo Failed: manyShapes - JSON round trip.
+if "%MG_TEST_RESULT%"=="26" echo Failed: manyShapes - scrollable card grid.
+if "%MG_TEST_RESULT%"=="27" echo Failed: manyShapes - multi-selection.
+if "%MG_TEST_RESULT%"=="31" echo Failed: animatedListSlots.
+if "%MG_TEST_RESULT%"=="32" echo Failed: incompleteGestureInput.
+if "%MG_TEST_RESULT%"=="33" echo Failed: centeredShapePreview.
+if "%MG_TEST_RESULT%"=="34" echo Failed: normalization.
+if "%MG_TEST_RESULT%"=="35" echo Failed: regex.
+if "%MG_TEST_RESULT%"=="36" echo Failed: runtime snapshot equivalence.
+if "%MG_TEST_RESULT%"=="37" echo Failed: raster.
+if "%MG_TEST_RESULT%"=="38" echo Failed: trailGrowth.
+if "%MG_TEST_RESULT%"=="39" echo Failed: JSON escaping.
+if "%MG_TEST_RESULT%"=="40" echo Failed: nativeExplorerActions.
+if "%MG_TEST_RESULT%"=="41" echo Failed: localGesturePriority.
+if "%MG_TEST_RESULT%"=="42" echo Failed: angularPruning equivalence.
+if "%MG_TEST_RESULT%"=="43" echo Failed: directCardHit equivalence.
+if "%MG_TEST_RESULT%"=="44" echo Failed: repeatedAngularCache equivalence.
+goto fail
 :missing
 echo ERROR: Microsoft C++ x64 tools or Windows SDK not found.
 echo Install Visual Studio Build Tools with Desktop development with C++ and Windows SDK.

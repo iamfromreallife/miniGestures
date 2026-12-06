@@ -46,7 +46,7 @@ static inline bool sameSamples(const Gesture& a,const Gesture& b){
   !memcmp(a.samples.data(),b.samples.data(),(up)a.count*sizeof(P)*N));
 }
 static inline bool sameEditorGesture(const Gesture& a,const Gesture& b){
- return !memcmp(&a,&b,offsetof(Gesture,samples))&&sameSamples(a,b)&&
+ return !memcmp(&a,&b,offsetof(Gesture,folder)+sizeof(a.folder))&&sameSamples(a,b)&&
   !memcmp(a.actions,b.actions,sizeof(a.actions));
 }
 // Replace one action without touching neighbors; append uses index -1.
@@ -208,6 +208,7 @@ static inline void cacheAngular(Snapshot& s,const Snapshot* previous=nullptr){
    // Linear reuse for unchanged samples; recompute moved/edited ones.
    // Avoid the former quadratic scan when a gesture has many shapes.
    if(old&&k<old->count&&!memcmp(g.samples[k],old->samples[k],sizeof(g.samples[k]))){signatures[at]=previous->angular[oldOffset+k];reused=true;}
+   if(!reused&&k>0&&!memcmp(g.samples[k],g.samples[k-1],sizeof(g.samples[k]))){signatures[at]=signatures[at-1];reused=true;}
    if(!reused)signatures[at]=mgangular::signature(g.samples[k],N);++at;
   }
  }

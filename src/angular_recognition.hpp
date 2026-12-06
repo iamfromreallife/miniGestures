@@ -51,6 +51,20 @@ inline double similarity(const Signature& a,const Signature& b){
  double score=100*(1-error/(segments*pi));
  return score<0?0:score>100?100:score;
 }
+// Once a high-scoring alternative is known, the first 24 nonnegative angular
+// errors provide an upper bound on the final score. Discard only alternatives
+// that cannot improve that already-observed score. Keep the original operation
+// order and floating-point score for every surviving alternative.
+inline double similarityAbove(const Signature& a,const Signature& b,double floor){
+ if(floor<90)return similarity(a,b);
+ if(!a.valid||!b.valid)return -1;
+ double error=0;
+ for(int i=0;i<24;i++){double delta=std::fabs(a.angle[i]-b.angle[i]);if(delta>pi)delta=2*pi-delta;error+=delta;}
+ if(100*(1-error/(segments*pi))<=floor)return -1;
+ for(int i=24;i<segments;i++){double delta=std::fabs(a.angle[i]-b.angle[i]);if(delta>pi)delta=2*pi-delta;error+=delta;}
+ double score=100*(1-error/(segments*pi));
+ return score<0?0:score>100?100:score;
+}
 inline long long rank(double score){return score<0?-1:(long long)(score*10000000+0.5);}
 inline int percent(double score){return score<0?-1:(int)(score+0.5);}
 }
