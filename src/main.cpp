@@ -1,3 +1,4 @@
+#include "app_version.h"
 #include "config.hpp"
 #include "program_parameter.hpp"
 #include "gesture_order.hpp"
@@ -43,7 +44,7 @@ static int modalCreateButton=0;static bool dialogOwnerLimited=false;static bool 
 static int appCategory=-1;static int categorySelection=-1;static HWND popup=nullptr,drawCanvas=nullptr;static bool settingsLoading=false;static void openSettingsView();static void closeSettingsView();static void updateSettingsTheme();
 static void updateTrayIcon();
 static void indicatorThemeChanged();
-static constexpr W versionCaption[]=L"by iamfromreallife  v2.1.15";
+static constexpr W versionCaption[]=L"by iamfromreallife  v" MG_VERSION_TEXT;
 static void failedGestureLabel(W* b,int cap,const W* name,int score){
  static const W* const failed[]={L"Gesture recognition failed",L"Falha no reconhecimento do gesto",L"Error de reconocimiento del gesto",L"Échec de la reconnaissance du geste",L"Gestenerkennung fehlgeschlagen",L"Riconoscimento del gesto non riuscito"};
  static const W* const similar[]={L" — Similar to ",L" — Semelhante a ",L" — Similar a ",L" — Similaire à ",L" — Ähnlich wie ",L" — Simile a "};
@@ -627,7 +628,7 @@ static void tray(){
  trayDark=NativeTrayDark()!=0;
  nid={};nid.cbSize=sizeof(nid);nid.hWnd=controllerwnd;nid.uID=1;
  nid.uFlags=1|2|4;nid.uCallbackMessage=0x8010;
- cp(nid.szTip,L"miniGestures v2.1.15",128);
+ cp(nid.szTip,L"miniGestures v" MG_VERSION_TEXT,128);
  checkTrayIcon(true);
 }
 static void allowTrayRestartMessage(){
