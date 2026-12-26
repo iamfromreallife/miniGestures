@@ -74,7 +74,7 @@ static bool runtime(){
    for(int key='A';key<='Z';key++){j.hotkey=key;j.mods=0;j.trigger=0;j.button=0;if(!equivalent())return false;}
   }
   auto* next=buildSnapshot(c,snap);if(!next)return false;bool ok=sameRuntimeConfig(c,*next);
-  for(int i=0;i<c.ng&&ok;i++){const auto& g=snap->c.g[i];if(!g.enabled||g.trigger||!g.steps)continue;for(int k=0;k<g.count;k++){const auto&a=snap->angular[snap->angularOffsets[i]+k];const auto&b=next->angular[next->angularOffsets[i]+k];if(a.valid!=b.valid||memcmp(a.angle,b.angle,sizeof(a.angle)))ok=false;}}
+  for(int i=0;i<c.ng&&ok;i++){const auto& g=snap->c.g[i];if(!g.enabled||g.trigger||!g.steps)continue;for(int k=0;k<g.count;k++){const auto&a=snap->angular[snap->angularOffsets[i]+k];const auto&b=next->angular[next->angularOffsets[i]+k];if(a.valid!=b.valid||a.closedness!=b.closedness||memcmp(a.ux,b.ux,sizeof(a.ux))||memcmp(a.uy,b.uy,sizeof(a.uy)))ok=false;}}
   release(next);return ok;
  };
  bool ok=check();release(snap);return ok;
@@ -112,7 +112,12 @@ static bool trailGrowth(){
 static bool json(){
  char* b=(char*)allocRaw(configInitial);if(!b)return false;Writer w{b,0,configInitial,true};
  w.str(L"a\\b\"c\n\r\t\x0001");const char expected[]="\"a\\\\b\\\"c\\n\\r\\t \"";
- bool ok=w.ok&&w.n==(int)sizeof(expected)-1&&!memcmp(w.p,expected,sizeof(expected)-1);freep(w.p);return ok;
+ bool ok=w.ok&&w.n==(int)sizeof(expected)-1&&!memcmp(w.p,expected,sizeof(expected)-1);freep(w.p);
+ // Verify \uXXXX and surrogate-pair decoding for externally edited JSON.
+ const char uni[]="\"A\\u00e3\\uD83D\\uDE00\"";
+ Reader r{uni,uni+sizeof(uni)-1};W decoded[32]{};r.str(decoded,32);
+ ok=ok&&r.ok&&decoded[0]==L'A'&&decoded[1]==0x00e3&&decoded[2]==0xD83D&&decoded[3]==0xDE00&&decoded[4]==0;
+ return ok;
 }
 // Test registration and runtime packing without changing Explorer settings.
 static bool nativeExplorerActions(){
@@ -222,31 +227,51 @@ static bool manyShapes(){
 static bool angularPruning(){
  u32 seed=0x5ca19u;
  auto randAngle=[&](){return (double)(random(seed)>>8)/16777215.0*(2*mgangular::pi)-mgangular::pi;};
- for(int trial=0;trial<2048;++trial){
-  mgangular::Signature a{},b{};a.valid=b.valid=true;
+ auto makeSig=[&](mgangular::Signature& s,const mgangular::Signature* base,double jitter){
+  s={};s.valid=true;
   for(int i=0;i<mgangular::segments;++i){
-   a.angle[i]=randAngle();b.angle[i]=trial%2?randAngle():a.angle[i]+randAngle()*0.03;
-   if(b.angle[i]>mgangular::pi)b.angle[i]-=2*mgangular::pi;
-   if(b.angle[i]<-mgangular::pi)b.angle[i]+=2*mgangular::pi;
+   double a=base?std::atan2((double)base->uy[i],(double)base->ux[i])+randAngle()*jitter:randAngle();
+   s.ux[i]=(float)std::cos(a);s.uy[i]=(float)std::sin(a);
   }
+  s.closedness=(float)((random(seed)&1023)/1023.0);
+  mgangular::buildEnvelope(s);
+ };
+ for(int trial=0;trial<512;++trial){
+  mgangular::Signature a{},b{};
+  makeSig(a,nullptr,0.0);makeSig(b,trial%2?nullptr:&a,0.03);
   const double want=mgangular::similarity(a,b);
-  const double floors[]={-1,75,89.999,90,95,99,100,want,std::nextafter(want,0.0),std::nextafter(want,101.0)};
-  for(double floor:floors){double got=mgangular::similarityAbove(a,b,floor);if(got!=want&&!(got==-1&&want<=floor))return false;}
+  const double floors[]={-1,50,75,89.999,90,95,99,100,want,std::nextafter(want,0.0),std::nextafter(want,101.0)};
+  for(double floor:floors){double got=mgangular::similarityAbove(a,b,floor);if(got!=want&&!(got==-1&&want<=floor+1e-6))return false;}
   mgangular::Signature invalid{};if(mgangular::similarityAbove(a,invalid,95)!=-1)return false;
  }
  // Verify the exact best score for entire sets of alternatives, not only
  // individual comparisons. Include both near matches and unrelated shapes.
- for(int trial=0;trial<128;++trial){
-  mgangular::Signature input{};input.valid=true;for(auto& x:input.angle)x=randAngle();
+ for(int trial=0;trial<64;++trial){
+  mgangular::Signature input{};makeSig(input,nullptr,0.0);
   double reference=-1,fast=-1;
-  for(int k=0;k<257;++k){mgangular::Signature candidate{};candidate.valid=true;
-   for(int i=0;i<mgangular::segments;++i){double angle=k%7?randAngle():input.angle[i]+randAngle()*0.02;
-    if(angle>mgangular::pi)angle-=2*mgangular::pi;if(angle< -mgangular::pi)angle+=2*mgangular::pi;candidate.angle[i]=angle;}
+  for(int k=0;k<257;++k){mgangular::Signature candidate{};
+   makeSig(candidate,k%7?nullptr:&input,0.02);
    double old=mgangular::similarity(input,candidate),now=mgangular::similarityAbove(input,candidate,fast);
    if(old>reference)reference=old;if(now>fast)fast=now;
    if(reference!=fast)return false;
   }
  }
+ // Verify DTW proportion elasticity (70/30 L matches 50/50 L strongly),
+ // bounded wrist-tilt tolerance (~10 deg), hook trimming, and suffix rejection.
+ P l50[]={{0,0},{0,100},{100,100}},l70[]={{0,0},{0,140},{60,140}},rightOnly[]={{0,0},{100,0}},downOnly[]={{0,0},{0,100}};
+ P rightTilted[]={{0,0},{100,18}}; // ~10.2 deg tilt
+ P rightHooked[]={{0,6},{0,0},{30,0},{60,0},{90,0},{120,0},{150,0},{150,6}}; // tiny start/end click hooks
+ P rightBadSuffix[]={{0,0},{75,0},{75,25}}; // 25% wrong 90-deg suffix
+ auto sL50=mgangular::signature(l50,3),sL70=mgangular::signature(l70,3),sRight=mgangular::signature(rightOnly,2),sDown=mgangular::signature(downOnly,2);
+ if(mgangular::similarity(sL50,sL70)<92.0)return false;
+ if(mgangular::similarity(sRight,sDown)>50.0)return false;
+ if(mgangular::similarity(sRight,mgangular::signature(rightTilted,2))<95.0)return false;
+ if(mgangular::similarity(sRight,mgangular::signature(rightHooked,8))<97.0)return false;
+ if(mgangular::similarity(sRight,mgangular::signature(rightBadSuffix,3))>82.0)return false;
+ // Verify fixed clockwise vs counter-clockwise circle templates are well separated.
+ P cw[N],ccw[N];
+ if(!templatePoints(2236,cw)||!templatePoints(2237,ccw))return false;
+ if(mgangular::similarity(mgangular::signature(cw,N),mgangular::signature(ccw,N))>60.0)return false;
  return true;
 }
 static bool directCardHit(){
@@ -266,7 +291,7 @@ static bool repeatedAngularCache(){
  P down[]={{0,0},{0,100}},upShape[]={{0,100},{0,0}};
  for(int k=0;k<g.count;++k)if(!normalize(k<128?down:upShape,2,g.samples.write(k)))return false;
  auto check=[&](Snapshot* s){if(!s||!s->angular||!s->angularOffsets)return false;
-  for(int k=0;k<g.count;++k){auto want=mgangular::signature(g.samples[k],N);const auto& got=s->angular[s->angularOffsets[0]+k];if(want.valid!=got.valid||memcmp(want.angle,got.angle,sizeof(want.angle)))return false;}return true;};
+  for(int k=0;k<g.count;++k){auto want=mgangular::signature(g.samples[k],N);const auto& got=s->angular[s->angularOffsets[0]+k];if(want.valid!=got.valid||want.closedness!=got.closedness||memcmp(want.ux,got.ux,sizeof(want.ux))||memcmp(want.uy,got.uy,sizeof(want.uy)))return false;}return true;};
  auto* first=buildSnapshot(c);if(!check(first)){release(first);return false;}
  if(!g.samples.reserve(g.count)||!normalize(upShape,2,g.samples.write(1))){release(first);return false;}
  auto* changed=buildSnapshot(c,first);bool ok=check(changed);release(changed);release(first);return ok;

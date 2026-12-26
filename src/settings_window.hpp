@@ -158,15 +158,15 @@ static void captureLogCommand(){
  if(!mgdiag::save(path)){MessageBoxW(settingsWnd,tr(STATUS_ERROR),L"miniGestures",0x10);return;}
  mgdiag::discard();refreshCaptureButton();
 }
-static LR CB settingsProc(HWND h,UINT m,WP w,LP l){LR uiState;if(nativeFocusState(h,m,w,l,uiState))return uiState;if(m==0x112&&((w&0xfff0)==0xf000||(w&0xfff0)==0xf030))return 0;if(m==0x3){rememberSettingsPosition();return 0;}if(m==0x232){rememberSettingsPosition();saveGeometry();return 0;}if(m==0x10){if(!settingsBusy){rememberSettingsPosition();saveGeometry();DestroyWindow(h);}return 0;}if(m==0x82){settingsWnd=nullptr;memset(settingsControls,0,sizeof(settingsControls));memset(settingsEditFrames,0,sizeof(settingsEditFrames));memset(settingsOld,0,sizeof(settingsOld));memset(settingsHover,0,sizeof(settingsHover));memset(settingsDown,0,sizeof(settingsDown));if(settingsFont){DeleteObject(settingsFont);settingsFont=nullptr;}return DefWindowProcW(h,m,w,l);}if(m==0x2e0){settingsDpi=LO(w);if(!settingsDpi)settingsDpi=96;settingsFontRefresh();auto*r=(RECT*)l;layoutSettings(r->left,r->top,false);return 0;}
+static LR CB settingsProc(HWND h,UINT m,WP w,LP l){LR uiState;if(nativeFocusState(h,m,w,l,uiState))return uiState;if(m==0x112&&((w&0xfff0)==0xf000||(w&0xfff0)==0xf030))return 0;if(m==0x3){rememberSettingsPosition();return 0;}if(m==0x232){rememberSettingsPosition();saveGeometry();return 0;}if(m==0x10){if(!settingsBusy){KillTimer(h,73);autoSaveSettings();rememberSettingsPosition();saveGeometry();DestroyWindow(h);}return 0;}if(m==0x113&&w==73){KillTimer(h,73);autoSaveSettings();return 0;}if(m==0x82){settingsWnd=nullptr;memset(settingsControls,0,sizeof(settingsControls));memset(settingsEditFrames,0,sizeof(settingsEditFrames));memset(settingsOld,0,sizeof(settingsOld));memset(settingsHover,0,sizeof(settingsHover));memset(settingsDown,0,sizeof(settingsDown));if(settingsFont){DeleteObject(settingsFont);settingsFont=nullptr;}return DefWindowProcW(h,m,w,l);}if(m==0x2e0){settingsDpi=LO(w);if(!settingsDpi)settingsDpi=96;settingsFontRefresh();auto*r=(RECT*)l;layoutSettings(r->left,r->top,false);return 0;}
  if(m==0x14)return 1;if(m==0xf){PAINT p{};HDC dc=BeginPaint(h,&p);FillRect(dc,&p.rcPaint,white);for(int id:settingsRows)if(flatEdit(id)&&sc(id)){RECT r=settingsEditFrame(sc(id));rounded(dc,r,spx(5),fieldFill,highContrastTheme&&GetFocus()==sc(id)?accent:frame);}EndPaint(h,&p);return 0;}if(m>=0x133&&m<=0x138){HDC dc=(HDC)w;HWND child=(HWND)l;bool field=m==0x133||m==0x134||m==0x135;SetTextColor(dc,(child==sc(ADMINHELP)||child==sc(ADMINSTATUS)||child==sc(UPDATEVERSIONS))?muted:ink);SetBkColor(dc,field?fieldFill:appFill);return (LR)(field?fieldBrush:white);}
  if(m==0x2c){auto*d=(MEASUREITEM*)l;if(d->type==3){d->height=spx(21);return 1;}}if(m==0x2b){auto*d=(DRAWITEM*)l;if(d->id<164){SettingsPaintScope scope(d->id);if(d->type==4){paintButton(d);return 1;}if(d->type==3){paintRow(d);return 1;}}}
  if(m==0x111){int id=LO(w),code=HI(w);if(flatCombo(id)&&sc(id)&&(code==1||code==3||code==4||code==7||code==8||code==9||code==10)){if(code==7)installComboPopup(sc(id));InvalidateRect(sc(id),nullptr,0);}
  if(flatEdit(id)&&(code==0x100||code==0x200||code==0x300)){
   RECT changed=settingsEditFrames[id];InvalidateRect(h,&changed,0);
   if(settingsLoading||settingsBusy||exiting)return 0;
-  if(code==0x300){if(id==TRAILCOLOR)draftTrailAuto=false;autoSaveSettings();}
-  else if(code==0x200)restoreInvalidSetting(id);
+  if(code==0x300){if(id==TRAILCOLOR)draftTrailAuto=false;if(!SetTimer(h,73,300,nullptr))autoSaveSettings();}
+  else if(code==0x200){KillTimer(h,73);autoSaveSettings();restoreInvalidSetting(id);}
   return 0;
  }
  if(settingsLoading||settingsBusy||exiting)return 0;

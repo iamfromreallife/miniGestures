@@ -222,6 +222,11 @@ static inline bool sameRuntimeConfig(const Config& c,const Snapshot& s){
  a.winx=b.winx=0;a.winy=b.winy=0;a.winw=b.winw=0;a.winh=b.winh=0;a.maximized=b.maximized=0;a.actionWindowWidth=b.actionWindowWidth=0;a.actionWindowHeight=b.actionWindowHeight=0;a.actionWindowX=b.actionWindowX=0;a.actionWindowY=b.actionWindowY=0;a.actionWindowPositionSaved=b.actionWindowPositionSaved=0;
  a.nc=b.nc=0;a.settingsX=b.settingsX=0;a.settingsY=b.settingsY=0;a.settingsPositionSaved=b.settingsPositionSaved=0;
  a.indicatorX=b.indicatorX=0;a.indicatorY=b.indicatorY=0;a.indicatorPositionSaved=b.indicatorPositionSaved=0;
+ a.lang=b.lang=0;a.theme=b.theme=0;a.alwaysOnTop=b.alwaysOnTop=0;a.skipDeleteConfirm=b.skipDeleteConfirm=0;
+ a.closeTray=b.closeTray=0;a.startTray=b.startTray=0;a.startWithWindows=b.startWithWindows=0;a.adminWindows=b.adminWindows=0;
+ a.trailColor=b.trailColor=0;a.trailWidth=b.trailWidth=0;a.indicatorSeconds=b.indicatorSeconds=0;
+ a.updateMode=b.updateMode=0;a.updateLastCheck=b.updateLastCheck=0;
+ a.ignoredUpdateMajor=b.ignoredUpdateMajor=0;a.ignoredUpdateMinor=b.ignoredUpdateMinor=0;a.ignoredUpdatePatch=b.ignoredUpdatePatch=0;
  for(int i=0;i<c.ng;i++)if(!sameRuntimeGesture(c.g[i],r.g[i]))return false;
  for(int i=0;i<c.na;i++)if(!sameRuntimeRule(c.a[i],r.a[i]))return false;for(int i=0;i<c.ne;i++)if(!sameRuntimeRule(c.e[i],r.e[i]))return false;
  return !memcmp(&a,&b,sizeof(a))&&

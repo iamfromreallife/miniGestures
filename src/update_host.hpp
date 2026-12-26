@@ -1,80 +1,248 @@
 #pragma once
-// Read-only GitHub release metadata check. No package download or installation.
-// The fixed PowerShell command treats release notes as data only.
+#include "app_version.h"
+// Read-only GitHub release metadata check via native WinHTTP (winhttp.dll).
+// No PowerShell process, no temporary directories, works from read-only folders.
 namespace mg_update {
-static bool validVersionText(const char* s,size_t n){
- if(n<5||n>17)return false;unsigned parts=1,digits=0;
- for(size_t i=0;i<n;++i){char c=s[i];if(c=='.'){if(!digits||parts==3)return false;++parts;digits=0;}else if(c>='0'&&c<='9'){if(++digits>5)return false;}else return false;}
- return parts==3&&digits!=0;
-}
-static HANDLE worker=nullptr;
-static std::wstring stage;
+using HINTERNET = void*;
+struct WinHttpApi {
+ HMODULE dll = nullptr;
+ HINTERNET (WINAPI* open)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD) = nullptr;
+ HINTERNET (WINAPI* connect)(HINTERNET, LPCWSTR, WORD, DWORD) = nullptr;
+ HINTERNET (WINAPI* openReq)(HINTERNET, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR*, DWORD) = nullptr;
+ BOOL (WINAPI* setTimeouts)(HINTERNET, int, int, int, int) = nullptr;
+ BOOL (WINAPI* setOption)(HINTERNET, DWORD, LPVOID, DWORD) = nullptr;
+ BOOL (WINAPI* sendReq)(HINTERNET, LPCWSTR, DWORD, LPVOID, DWORD, DWORD, DWORD_PTR) = nullptr;
+ BOOL (WINAPI* recvResp)(HINTERNET, LPVOID) = nullptr;
+ BOOL (WINAPI* queryHeaders)(HINTERNET, DWORD, LPCWSTR, LPVOID, LPDWORD, LPDWORD) = nullptr;
+ BOOL (WINAPI* queryData)(HINTERNET, LPDWORD) = nullptr;
+ BOOL (WINAPI* readData)(HINTERNET, LPVOID, DWORD, LPDWORD) = nullptr;
+ BOOL (WINAPI* closeHandle)(HINTERNET) = nullptr;
+ bool load() {
+  if (dll) return true;
+  dll = LoadLibraryExW(L"winhttp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (!dll) return false;
+  auto get = [&](auto& fn, const char* name) { fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(GetProcAddress(dll, name)); return fn != nullptr; };
+  return get(open, "WinHttpOpen") && get(connect, "WinHttpConnect") && get(openReq, "WinHttpOpenRequest") &&
+   get(setTimeouts, "WinHttpSetTimeouts") && get(setOption, "WinHttpSetOption") &&
+   get(sendReq, "WinHttpSendRequest") && get(recvResp, "WinHttpReceiveResponse") &&
+   get(queryHeaders, "WinHttpQueryHeaders") && get(queryData, "WinHttpQueryDataAvailable") &&
+   get(readData, "WinHttpReadData") && get(closeHandle, "WinHttpCloseHandle");
+ }
+};
+static WinHttpApi http;
+static HANDLE worker = nullptr;
+static volatile LONG cancelled = 0;
+static volatile LONG statusCode = 0; // 0 pending, 1 newer, 2 up-to-date, 3 error
+static ULONGLONG started = 0;
 static wchar_t latest[18]{};
 static std::wstring notes, error;
-static std::wstring readText(const wchar_t* name){
- if(stage.empty())return {};
- HANDLE f=CreateFileW((stage+L"\\"+name).c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
- if(f==INVALID_HANDLE_VALUE)return {};
- LARGE_INTEGER size{};if(!GetFileSizeEx(f,&size)||size.QuadPart<=0||size.QuadPart>262144){CloseHandle(f);return {};}
- std::string bytes(static_cast<size_t>(size.QuadPart),'\0');DWORD n=0;BOOL ok=ReadFile(f,&bytes[0],static_cast<DWORD>(bytes.size()),&n,nullptr);CloseHandle(f);
- if(!ok||n!=bytes.size())return {};
- int count=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),static_cast<int>(n),nullptr,0);if(count<=0)return {};
- std::wstring result(count,L'\0');if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),static_cast<int>(n),&result[0],count))return {};
- std::wstring normalized;for(wchar_t c:result){if(c==L'\r'||c==0)continue;if(c==L'\n')normalized+=L'\r';normalized+=c;}
- return normalized;
+
+static bool parseReleaseVersion(const std::string& tag, int& maj, int& min, int& pat) {
+ size_t i = 0;
+ if (i < tag.size() && tag[i] == 'v') ++i;
+ int parts[3]{};
+ int count = 0;
+ for (int p = 0; p < 3; ++p) {
+  int digits = 0;
+  while (i < tag.size() && tag[i] >= '0' && tag[i] <= '9') {
+   if (++digits > 5) return false;
+   parts[p] = parts[p] * 10 + (tag[i++] - '0');
+  }
+  if (!digits) return false;
+  ++count;
+  if (i < tag.size() && tag[i] == '.') { if (p == 2) return false; ++i; }
+  else break;
+ }
+ if (count < 2) return false;
+ if (i < tag.size()) {
+  if (tag[i] != '_' && tag[i] != '-') return false;
+  size_t rem = tag.size() - i - 1;
+  if (rem < 1 || rem > 80) return false;
+  for (size_t k = i + 1; k < tag.size(); ++k) {
+   char c = tag[k];
+   bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+   if (!ok) return false;
+  }
+ }
+ maj = parts[0]; min = parts[1]; pat = parts[2];
+ return true;
 }
-static void readLatest(){
- if(stage.empty()||latest[0])return;
- HANDLE f=CreateFileW((stage+L"\\latest.version").c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
- if(f==INVALID_HANDLE_VALUE)return;
- char b[18]{};DWORD n=0;BOOL ok=ReadFile(f,b,sizeof(b),&n,nullptr);CloseHandle(f);
- if(!ok||!validVersionText(b,n))return;
- for(DWORD i=0;i<n;++i)latest[i]=static_cast<wchar_t>(b[i]);latest[n]=0;
+static std::string jsonExtractString(const std::string& json, const char* key, bool& found) {
+ found = false;
+ std::string needle = std::string("\"") + key + "\"";
+ size_t pos = 0;
+ while ((pos = json.find(needle, pos)) != std::string::npos) {
+  size_t i = pos + needle.size();
+  while (i < json.size() && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n')) ++i;
+  if (i >= json.size() || json[i] != ':') { pos += needle.size(); continue; }
+  ++i;
+  while (i < json.size() && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n')) ++i;
+  if (i >= json.size()) return {};
+  if (json.compare(i, 4, "null") == 0) { found = true; return {}; }
+  if (json[i] != '"') { pos += needle.size(); continue; }
+  ++i;
+  std::string out;
+  while (i < json.size() && json[i] != '"') {
+   char c = json[i++];
+   if (c == '\\' && i < json.size()) {
+    char e = json[i++];
+    if (e == 'n') out += '\n';
+    else if (e == 'r') out += '\r';
+    else if (e == 't') out += '\t';
+    else if (e == '"' || e == '\\' || e == '/') out += e;
+    else if (e == 'u' && i + 4 <= json.size()) {
+     unsigned u = 0; bool ok = true;
+     for (int k = 0; k < 4; ++k) {
+      char h = json[i + k];
+      int d = h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : -1;
+      if (d < 0) { ok = false; break; }
+      u = (u << 4) | (unsigned)d;
+     }
+     if (ok) {
+      i += 4;
+      if (u < 0x80) out += (char)u;
+      else if (u < 0x800) { out += (char)(0xc0 | (u >> 6)); out += (char)(0x80 | (u & 0x3f)); }
+      else { out += (char)(0xe0 | (u >> 12)); out += (char)(0x80 | ((u >> 6) & 0x3f)); out += (char)(0x80 | (u & 0x3f)); }
+     }
+    }
+   } else out += c;
+  }
+  found = true;
+  return out;
+ }
+ return {};
 }
-static ULONGLONG started=0;
-static std::wstring encoded(const std::wstring& s){
- const char* alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
- const auto* p=reinterpret_cast<const unsigned char*>(s.data());size_t n=s.size()*sizeof(wchar_t);std::wstring out;
- for(size_t i=0;i<n;i+=3){unsigned v=unsigned(p[i])<<16;if(i+1<n)v|=unsigned(p[i+1])<<8;if(i+2<n)v|=p[i+2];out+=alphabet[(v>>18)&63];out+=alphabet[(v>>12)&63];out+=i+1<n?alphabet[(v>>6)&63]:'=';out+=i+2<n?alphabet[v&63]:'=';}return out;
+static bool jsonFieldTrue(const std::string& json, const char* key) {
+ std::string needle = std::string("\"") + key + "\"";
+ size_t pos = json.find(needle);
+ if (pos == std::string::npos) return false;
+ size_t i = pos + needle.size();
+ while (i < json.size() && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n')) ++i;
+ if (i >= json.size() || json[i] != ':') return false;
+ ++i;
+ while (i < json.size() && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n')) ++i;
+ return json.compare(i, 4, "true") == 0;
 }
-static std::wstring literal(const std::wstring& s){return L"[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('"+encoded(s)+L"'))";}
-static HANDLE launch(const std::wstring& script){wchar_t sys[32768];UINT n=GetSystemDirectoryW(sys,32768);if(!n||n>=32768)return nullptr;
- std::wstring ps=std::wstring(sys,n)+L"\\WindowsPowerShell\\v1.0\\powershell.exe";
- std::wstring cmd=mg_host::quote(ps)+L" -NoLogo -NoProfile -NonInteractive -EncodedCommand "+encoded(script);
- if(cmd.size()>=32767)return nullptr;STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
- if(!CreateProcessW(ps.c_str(),&cmd[0],nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi))return nullptr;CloseHandle(pi.hThread);return pi.hProcess;
+static std::wstring utf8ToNormalizedWide(const std::string& bytes) {
+ if (bytes.empty()) return {};
+ int count = MultiByteToWideChar(CP_UTF8, 0, bytes.data(), static_cast<int>(bytes.size()), nullptr, 0);
+ if (count <= 0) return {};
+ std::wstring w(count, L'\0');
+ if (!MultiByteToWideChar(CP_UTF8, 0, bytes.data(), static_cast<int>(bytes.size()), &w[0], count)) return {};
+ std::wstring out; out.reserve(w.size() + 32);
+ for (wchar_t c : w) { if (c == L'\r' || c == 0) continue; if (c == L'\n') out += L'\r'; out += c; }
+ return out;
 }
-static void clean(){if(stage.empty())return;for(auto name:{L"latest.version",L"release.notes",L"update.error"})DeleteFileW((stage+L"\\"+name).c_str());RemoveDirectoryW(stage.c_str());stage.clear();}
-static bool start(const std::wstring& path){if(worker||!stage.empty()||path.empty())return false;latest[0]=0;error.clear();GUID g{};wchar_t id[40]{};if(FAILED(CoCreateGuid(&g))||!StringFromGUID2(g,id,40))return false;
- stage=mg_host::directory(path)+L"\\.miniGestures-update-"+id;
- if(!CreateDirectoryW(stage.c_str(),nullptr)){error=L"CreateDirectoryW: "+std::to_wstring(GetLastError());stage.clear();return false;}
- std::wstring script=L"$ErrorActionPreference='Stop'; $stage="+literal(stage)+L"; $exe="+literal(path)+L";\n"+LR"PS(
-try {
- [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
- $headers=@{'User-Agent'='miniGestures-Updater'; 'Accept'='application/vnd.github+json'}
- $r=Invoke-RestMethod -Uri 'https://api.github.com/repos/iamfromreallife/miniGestures/releases/latest' -Headers $headers -TimeoutSec 25
- if($r.draft -or $r.prerelease){throw 'Not a stable release'}
- if($r.tag_name -cmatch '^v?(\d{1,5}\.\d{1,5}(?:\.\d{1,5})?)(?:[_-][A-Za-z0-9._-]{1,80})?$'){$v=[version]$Matches[1];if($v.Build -lt 0){$v=[version]::new($v.Major,$v.Minor,0)}}else{throw 'Invalid stable release tag'}; $installed=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
- [IO.File]::WriteAllText((Join-Path $stage 'latest.version'),$v.ToString(),[Text.Encoding]::ASCII)
- $current=[version]::new($installed.FileMajorPart,$installed.FileMinorPart,$installed.FileBuildPart)
- if($v -le $current){exit 10}
- $body=[string]$r.body
- if($body.Length -gt 60000){$body=$body.Substring(0,60000)+"`r`n[Release notes truncated]"}
- [IO.File]::WriteAllText((Join-Path $stage 'release.notes'),$body,[Text.UTF8Encoding]::new($false))
- exit 0
-} catch {try{[IO.File]::WriteAllText((Join-Path $stage 'update.error'),$_.Exception.Message,[Text.UTF8Encoding]::new($false))}catch{};exit 11}
-)PS";
- worker=launch(script);if(!worker){error=L"Could not start Windows PowerShell.";clean();return false;}started=GetTickCount64();return true;
+static DWORD WINAPI updateThreadProc(void*) {
+ int result = 3;
+ std::wstring errText, notesText, latestText;
+ try {
+  if (!http.load()) { errText = L"WinHTTP unavailable."; }
+  else {
+   struct InetHandle { HINTERNET h = nullptr; ~InetHandle() { if (h) http.closeHandle(h); } };
+   InetHandle session{ http.open(L"miniGestures-Updater", 4 /*WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY*/, nullptr, nullptr, 0) };
+   if (!session.h) session.h = http.open(L"miniGestures-Updater", 0 /*WINHTTP_ACCESS_TYPE_DEFAULT_PROXY*/, nullptr, nullptr, 0);
+   if (!session.h) { errText = L"WinHttpOpen failed (" + std::to_wstring(GetLastError()) + L")."; }
+   else {
+    http.setTimeouts(session.h, 15000, 15000, 15000, 20000);
+    DWORD protocols = 0x00000800 | 0x00002000; // TLS 1.2 | TLS 1.3
+    http.setOption(session.h, 84 /*WINHTTP_OPTION_SECURE_PROTOCOLS*/, &protocols, sizeof(protocols));
+    InetHandle conn{ http.connect(session.h, L"api.github.com", 443, 0) };
+    InetHandle req{ conn.h ? http.openReq(conn.h, L"GET", L"/repos/iamfromreallife/miniGestures/releases/latest", nullptr, nullptr, nullptr, 0x00800000 /*WINHTTP_FLAG_SECURE*/) : nullptr };
+    if (!req.h) { errText = L"WinHttpOpenRequest failed (" + std::to_wstring(GetLastError()) + L")."; }
+    else {
+     const wchar_t* hdr = L"Accept: application/vnd.github+json\r\n";
+     if (!http.sendReq(req.h, hdr, static_cast<DWORD>(-1), nullptr, 0, 0, 0) || !http.recvResp(req.h, nullptr)) {
+      errText = L"Network request failed (" + std::to_wstring(GetLastError()) + L").";
+     } else {
+      DWORD httpStatus = 0, sz = sizeof(httpStatus);
+      http.queryHeaders(req.h, 0x20000000 | 19 /*WINHTTP_QUERY_FLAG_NUMBER|WINHTTP_QUERY_STATUS_CODE*/, nullptr, &httpStatus, &sz, nullptr);
+      if (httpStatus != 200) {
+       errText = L"GitHub API returned HTTP " + std::to_wstring(httpStatus) + L".";
+      } else {
+       std::string body; body.reserve(8192);
+       DWORD avail = 0;
+       while (!InterlockedExchangeAdd(&cancelled, 0) && http.queryData(req.h, &avail) && avail > 0) {
+        if (body.size() > 512 * 1024) break;
+        size_t oldSize = body.size();
+        body.resize(oldSize + avail);
+        DWORD read = 0;
+        if (!http.readData(req.h, &body[oldSize], avail, &read)) { body.resize(oldSize); break; }
+        body.resize(oldSize + read);
+       }
+       if (!InterlockedExchangeAdd(&cancelled, 0)) {
+        if (jsonFieldTrue(body, "draft") || jsonFieldTrue(body, "prerelease")) {
+         errText = L"Not a stable release.";
+        } else {
+         bool hasTag = false;
+         std::string tag = jsonExtractString(body, "tag_name", hasTag);
+         int maj = 0, min = 0, pat = 0;
+         if (!hasTag || !parseReleaseVersion(tag, maj, min, pat)) {
+          errText = L"Invalid stable release tag.";
+         } else {
+          latestText = std::to_wstring(maj) + L"." + std::to_wstring(min) + L"." + std::to_wstring(pat);
+          bool newer = (maj > MG_VERSION_MAJOR) ||
+           (maj == MG_VERSION_MAJOR && min > MG_VERSION_MINOR) ||
+           (maj == MG_VERSION_MAJOR && min == MG_VERSION_MINOR && pat > MG_VERSION_PATCH);
+          if (!newer) {
+           result = 2;
+          } else {
+           bool hasBody = false;
+           std::string rawNotes = jsonExtractString(body, "body", hasBody);
+           if (rawNotes.size() > 60000) { rawNotes.resize(60000); rawNotes += "\n[Release notes truncated]"; }
+           notesText = utf8ToNormalizedWide(rawNotes);
+           result = 1;
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ } catch (...) { errText = L"Unexpected update check error."; result = 3; }
+ if (!InterlockedExchangeAdd(&cancelled, 0)) {
+  if (!latestText.empty() && latestText.size() < 18) {
+   for (size_t i = 0; i < latestText.size(); ++i) latest[i] = latestText[i];
+   latest[latestText.size()] = 0;
+  }
+  notes = std::move(notesText);
+  error = std::move(errText);
+  InterlockedExchange(&statusCode, result);
+ }
+ return 0;
+}
+static bool start(const std::wstring&) {
+ if (worker) return false;
+ latest[0] = 0; notes.clear(); error.clear();
+ InterlockedExchange(&cancelled, 0);
+ InterlockedExchange(&statusCode, 0);
+ worker = CreateThread(nullptr, 0, updateThreadProc, nullptr, 0, nullptr);
+ if (!worker) { error = L"Could not start update worker."; return false; }
+ started = GetTickCount64();
+ return true;
 }
 // 0 pending, 1 newer release, 2 up to date, 3 error.
-static int poll(){
- if(!worker)return 3;
- DWORD wait=WaitForSingleObject(worker,0);
- if(wait==WAIT_TIMEOUT){if(GetTickCount64()-started<45000)return 0;TerminateProcess(worker,11);WaitForSingleObject(worker,5000);error=L"Update request timed out.";}
- DWORD code=11;if(wait==WAIT_OBJECT_0)GetExitCodeProcess(worker,&code);CloseHandle(worker);worker=nullptr;
- if(code==0||code==10){readLatest();if(!latest[0]){error=L"Missing or invalid release version.";code=11;}else if(code==0){notes=readText(L"release.notes");}else notes.clear();}
- if(code!=0&&code!=10&&error.empty()){error=readText(L"update.error");if(error.empty())error=L"PowerShell worker exit code: "+std::to_wstring(code);}
- clean();return code==0?1:code==10?2:3;
+static int poll() {
+ if (!worker) return 3;
+ DWORD wait = WaitForSingleObject(worker, 0);
+ if (wait == WAIT_TIMEOUT) {
+  if (GetTickCount64() - started < 45000) return 0;
+  InterlockedExchange(&cancelled, 1);
+  error = L"Update request timed out.";
+  CloseHandle(worker); worker = nullptr;
+  return 3;
+ }
+ CloseHandle(worker); worker = nullptr;
+ int r = static_cast<int>(InterlockedExchangeAdd(&statusCode, 0));
+ return r ? r : 3;
 }
-static void cancel(){if(worker){TerminateProcess(worker,11);WaitForSingleObject(worker,5000);CloseHandle(worker);worker=nullptr;}clean();}
+static void cancel() {
+ InterlockedExchange(&cancelled, 1);
+ if (worker) {
+  WaitForSingleObject(worker, 2000);
+  CloseHandle(worker); worker = nullptr;
+ }
+}
 }

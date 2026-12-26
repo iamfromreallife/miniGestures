@@ -33,9 +33,9 @@ if not defined MG_VERSION_MAJOR goto versionfailed
 if not defined MG_VERSION_MINOR goto versionfailed
 if not defined MG_VERSION_PATCH goto versionfailed
 echo Building miniGestures %MG_VERSION_MAJOR%.%MG_VERSION_MINOR%.%MG_VERSION_PATCH% (native C++ x64)...
-cl.exe /nologo /c /std:c++17 /utf-8 /O2 /MT /EHsc /GS /guard:cf /W3 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"build\core.obj" "src\main.cpp"
+cl.exe /nologo /c /std:c++17 /utf-8 /O2 /Gy /Gw /MT /EHsc /GS /guard:cf /W3 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"build\core.obj" "src\main.cpp"
 if errorlevel 1 goto fail
-cl.exe /nologo /c /std:c++17 /utf-8 /O2 /MT /EHsc /GS /guard:cf /W3 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"build\native_host.obj" "src\native_host.cpp"
+cl.exe /nologo /c /std:c++17 /utf-8 /O1 /Gy /Gw /MT /EHsc /GS /guard:cf /W3 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"build\native_host.obj" "src\native_host.cpp"
 if errorlevel 1 goto fail
 rc.exe /nologo /I "src" /fo "build\miniGestures.res" "assets\app.rc"
 if errorlevel 1 goto fail

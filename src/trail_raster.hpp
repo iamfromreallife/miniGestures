@@ -5,10 +5,46 @@ static inline bool parseTrailHex(const W* s,int& color){if(*s==L'#')s++;if(len(s
 static inline u32 trailPixel(int c,int a){return ((u32)a<<24)|(((c&255)*a/255)<<16)|((((c>>8)&255)*a/255)<<8)|(((c>>16)&255)*a/255);}
 struct TrailBounds{int x,y,w,h;};
 static inline TrailBounds trailBounds(const P* p,int n,int width){int x=p[0].x,y=p[0].y,r=x,b=y;for(int i=1;i<n;i++){x=minn(x,p[i].x);y=minn(y,p[i].y);r=maxn(r,p[i].x);b=maxn(b,p[i].y);}int pad=width/2+3;return {x-pad,y-pad,r-x+2*pad+1,b-y+2*pad+1};}
-struct TrailStamp{int width=0,color=0;u32 pixels[32*32];int left[32],right[32];};
-static inline void rasterTrail(u32* dst,TrailBounds b,const P* p,int n,int width,int color,TrailStamp* cache=nullptr){int rad=width/2+2;TrailStamp local;auto& brush=cache?*cache:local;u32* stamp=brush.pixels;int stride=2*rad+1;if(brush.width!=width||brush.color!=color){brush.width=width;brush.color=color;for(int y=-rad;y<=rad;y++){int row=y+rad;brush.left[row]=stride;brush.right[row]=0;for(int x=-rad;x<=rad;x++){int hit=0;for(int sy=0;sy<4;sy++)for(int sx=0;sx<4;sx++){int xx=x*8+sx*2-3,yy=y*8+sy*2-3;hit+=xx*xx+yy*yy<=width*width*16;}u32 v=trailPixel(color,(hit*255+8)/16);stamp[row*stride+x+rad]=v;if(v){brush.left[row]=minn(brush.left[row],x+rad);brush.right[row]=x+rad+1;}}}}
- auto dab=[&](int x,int y){x-=b.x+rad;y-=b.y+rad;int first=maxn(0,-y),last=minn(stride,b.h-y);for(int row=first;row<last;row++){int lo=maxn(brush.left[row],-x),hi=minn(brush.right[row],b.w-x);if(lo>=hi)continue;u32* d=dst+(up)(y+row)*b.w+(x+lo);const u32* v=stamp+row*stride+lo;for(int col=lo;col<hi;col++,d++,v++){if((*v>>24)>(*d>>24))*d=*v;}}};
- for(int i=1;i<n;i++){int x=p[i-1].x,y=p[i-1].y,x2=p[i].x,y2=p[i].y;int dx=absn(x2-x),dy=-absn(y2-y),sx=x<x2?1:-1,sy=y<y2?1:-1,err=dx+dy;if(i==1)dab(x,y);while(x!=x2||y!=y2){int e=2*err;if(e>=dy){err+=dy;x+=sx;}if(e<=dx){err+=dx;y+=sy;}dab(x,y);}}
+struct TrailStamp{int width=0,color=0;u32 lut[256];};
+// Analytical capsule rasterization: visits each affected pixel once per segment
+// instead of stamping a full disc at every Bresenham pixel. Max-alpha compositing
+// guarantees bit-exact equivalence between incremental and full rasterization.
+static inline void rasterTrail(u32* dst,TrailBounds b,const P* p,int n,int width,int color,TrailStamp* cache=nullptr){
+ if(n<2||b.w<=0||b.h<=0)return;
+ TrailStamp local;auto& brush=cache?*cache:local;
+ if(brush.width!=width||brush.color!=color){
+  brush.width=width;brush.color=color;
+  for(int a=0;a<256;++a)brush.lut[a]=trailPixel(color,a);
+ }
+ const float rad=width*0.5f,outer=rad+0.75f,outer2=outer*outer;
+ const int pad=(int)outer+2;
+ for(int i=1;i<n;i++){
+  const float ax=(float)(p[i-1].x-b.x)+0.5f,ay=(float)(p[i-1].y-b.y)+0.5f;
+  const float bx=(float)(p[i].x-b.x)+0.5f,by=(float)(p[i].y-b.y)+0.5f;
+  const float vx=bx-ax,vy=by-ay,den=vx*vx+vy*vy;
+  int minx=maxn(0,(int)(minn(p[i-1].x,p[i].x)-b.x)-pad);
+  int maxx=minn(b.w-1,(int)(maxn(p[i-1].x,p[i].x)-b.x)+pad);
+  int miny=maxn(0,(int)(minn(p[i-1].y,p[i].y)-b.y)-pad);
+  int maxy=minn(b.h-1,(int)(maxn(p[i-1].y,p[i].y)-b.y)+pad);
+  for(int y=miny;y<=maxy;y++){
+   u32* row=dst+(up)y*b.w;
+   const float py=y+0.5f;
+   for(int x=minx;x<=maxx;x++){
+    if((row[x]>>24)==255)continue;
+    const float px=x+0.5f;
+    float t=den>1e-6f?((px-ax)*vx+(py-ay)*vy)/den:0.0f;
+    if(t<0.0f)t=0.0f;else if(t>1.0f)t=1.0f;
+    const float dx=px-(ax+t*vx),dy=py-(ay+t*vy),d2=dx*dx+dy*dy;
+    if(d2>=outer2)continue;
+    const float d=std::sqrt(d2);
+    float cov=(outer-d)/1.25f;
+    if(cov<=0.0f)continue;
+    if(cov>1.0f)cov=1.0f;
+    const u32 a=(u32)(cov*255.0f+0.5f);
+    if(a>(row[x]>>24))row[x]=brush.lut[a];
+   }
+  }
+ }
 }
 static inline bool trailContains(TrailBounds a,TrailBounds b){return b.x>=a.x&&b.y>=a.y&&b.x+b.w<=a.x+a.w&&b.y+b.h<=a.y+a.h;}
 static inline TrailBounds trailGrow(TrailBounds b,TrailBounds old){if(old.w&&old.h){int r=maxn(b.x+b.w,old.x+old.w),d=maxn(b.y+b.h,old.y+old.h);b.x=minn(b.x,old.x);b.y=minn(b.y,old.y);b.w=r-b.x;b.h=d-b.y;}int x=b.x>=0?b.x/128*128:(b.x-127)/128*128,y=b.y>=0?b.y/128*128:(b.y-127)/128*128;return {x,y,((b.x+b.w-x+127)/128)*128,((b.y+b.h-y+127)/128)*128};}

@@ -165,27 +165,74 @@ struct RasterScratch{u32* hi=nullptr,*lo=nullptr;up highCap=0,lowCap=0;bool busy
  void clear(){if(busy)return;freep(hi);freep(lo);hi=lo=nullptr;highCap=lowCap=0;}
 };
 static RasterScratch rasterScratch;
-static bool drawPolylineAA(HDC dc,RECT bounds,const POINT* pts,int count,const POINT* tip,int tipCount,DWORD fg,DWORD bg,int thickness){
- if(count<2)return false;const int scale=8;
- int w=maxn(1,bounds.right-bounds.left),h=maxn(1,bounds.bottom-bounds.top),sw=w*scale;
- const up rowBytes=(up)sw*scale*4;const int band=maxn(1,minn(h,(int)(4*1024*1024/rowBytes)));
- bool useScratch=!rasterScratch.busy&&RasterScratch::grow(rasterScratch.hi,rasterScratch.highCap,rowBytes*band/4)&&RasterScratch::grow(rasterScratch.lo,rasterScratch.lowCap,(up)w*h);
- auto* hi=useScratch?rasterScratch.hi:(u32*)allocRaw(rowBytes*band);auto* lo=useScratch?rasterScratch.lo:(u32*)allocRaw((up)w*h*4);
- if(!hi||!lo){if(!useScratch){freep(hi);freep(lo);}return false;}if(useScratch)rasterScratch.busy=true;
- auto mapPoint=[&](const POINT& p){return POINT{(p.x-bounds.left)*scale+scale/2,(p.y-bounds.top)*scale+scale/2};};
- float radius=maxn(1,thickness*scale)*0.5f;POINT linePts[512],tipPts[8];
- int n=count>512?512:count,m=tip&&tipCount>=2?minn(8,tipCount):0;
- for(int i=0;i<n;i++)linePts[i]=mapPoint(pts[i]);for(int i=0;i<m;i++)tipPts[i]=mapPoint(tip[i]);
- for(int y=0;y<h;y+=band){
-  int rows=minn(band,h-y),sh=rows*scale,firstRow=y*scale;
-  std::fill_n(hi,(up)sw*sh,bg);
-  aaPolylineToSurface(hi,sw,sh,linePts,n,radius,fg,firstRow);
-  if(m>=2){aaPolylineToSurface(hi,sw,sh,tipPts,m,radius,fg,firstRow);
-   if(m>=3)aaFillTri(hi,sw,sh,(float)tipPts[0].x,(float)tipPts[0].y,(float)tipPts[1].x,(float)tipPts[1].y,(float)tipPts[2].x,(float)tipPts[2].y,fg,firstRow);
+// Analytical 1x SDF coverage for crisp antialiased lines and arrowheads without
+// allocating 8x8 supersampled buffers. Supports full maxDrawingPoints (1000).
+static void sdfSegmentMax(u8* cov,int w,int h,float x1,float y1,float x2,float y2,float radius){
+ float vx=x2-x1,vy=y2-y1,den=vx*vx+vy*vy;
+ int minx=maxn(0,(int)(minn(x1<x2?(int)x1:(int)x2,w)-radius-2));
+ int maxx=minn(w-1,(int)(maxn(x1>x2?(int)x1:(int)x2,0)+radius+2));
+ int miny=maxn(0,(int)(minn(y1<y2?(int)y1:(int)y2,h)-radius-2));
+ int maxy=minn(h-1,(int)(maxn(y1>y2?(int)y1:(int)y2,0)+radius+2));
+ const float outer=radius+0.5f,outer2=outer*outer;
+ for(int y=miny;y<=maxy;y++){
+  u8* row=cov+(up)y*w;
+  const float py=y+0.5f;
+  for(int x=minx;x<=maxx;x++){
+   if(row[x]==255)continue;
+   const float px=x+0.5f;
+   float t=den>1e-6f?((px-x1)*vx+(py-y1)*vy)/den:0.0f;
+   if(t<0.0f)t=0.0f;else if(t>1.0f)t=1.0f;
+   const float dx=px-(x1+t*vx),dy=py-(y1+t*vy),d2=dx*dx+dy*dy;
+   if(d2>=outer2)continue;
+   const float d=std::sqrt(d2);
+   float c=outer-d;if(c>1.0f)c=1.0f;
+   u8 a=(u8)(c*255.0f+0.5f);
+   if(a>row[x])row[x]=a;
   }
-  aaDownsample(lo+(up)y*w,w,rows,hi,scale);
  }
- glyphBlit(dc,bounds.left,bounds.top,w,h,lo);if(useScratch)rasterScratch.busy=false;else{freep(hi);freep(lo);}return true;
+}
+static void sdfTriMax(u8* cov,int w,int h,float x1,float y1,float x2,float y2,float x3,float y3){
+ int minx=maxn(0,(int)minn((int)x1,minn((int)x2,(int)x3))-1);
+ int maxx=minn(w-1,(int)maxn((int)x1,maxn((int)x2,(int)x3))+1);
+ int miny=maxn(0,(int)minn((int)y1,minn((int)y2,(int)y3))-1);
+ int maxy=minn(h-1,(int)maxn((int)y1,maxn((int)y2,(int)y3))+1);
+ for(int y=miny;y<=maxy;y++){
+  u8* row=cov+(up)y*w;
+  for(int x=minx;x<=maxx;x++){
+   if(row[x]==255)continue;
+   int hit=0;
+   for(int sy=0;sy<4;sy++)for(int sx=0;sx<4;sx++)
+    if(aaPointInTri(x+(sx+0.5f)*0.25f,y+(sy+0.5f)*0.25f,x1,y1,x2,y2,x3,y3))++hit;
+   u8 a=(u8)((hit*255+8)/16);
+   if(a>row[x])row[x]=a;
+  }
+ }
+}
+static bool drawPolylineAA(HDC dc,RECT bounds,const POINT* pts,int count,const POINT* tip,int tipCount,DWORD fg,DWORD bg,int thickness){
+ if(count<2||!StretchDIBits)return false;
+ int w=maxn(1,bounds.right-bounds.left),h=maxn(1,bounds.bottom-bounds.top);
+ up pixelsCount=(up)w*h;
+ bool useScratch=!rasterScratch.busy&&RasterScratch::grow(rasterScratch.lo,rasterScratch.lowCap,pixelsCount)&&RasterScratch::grow(rasterScratch.hi,rasterScratch.highCap,(pixelsCount+3)/4);
+ auto* lo=useScratch?rasterScratch.lo:(u32*)allocRaw(pixelsCount*4);
+ auto* cov=useScratch?(u8*)rasterScratch.hi:(u8*)allocRaw(pixelsCount);
+ if(!lo||!cov){if(!useScratch){freep(lo);freep(cov);}return false;}
+ if(useScratch)rasterScratch.busy=true;
+ memset(cov,0,pixelsCount);
+ float radius=maxn(1,thickness)*0.5f;
+ int n=minn(count,maxDrawingPoints);
+ for(int i=1;i<n;i++)
+  sdfSegmentMax(cov,w,h,(float)(pts[i-1].x-bounds.left)+0.5f,(float)(pts[i-1].y-bounds.top)+0.5f,(float)(pts[i].x-bounds.left)+0.5f,(float)(pts[i].y-bounds.top)+0.5f,radius);
+ int m=tip&&tipCount>=2?minn(8,tipCount):0;
+ if(m>=2){
+  for(int i=1;i<m;i++)
+   sdfSegmentMax(cov,w,h,(float)(tip[i-1].x-bounds.left)+0.5f,(float)(tip[i-1].y-bounds.top)+0.5f,(float)(tip[i].x-bounds.left)+0.5f,(float)(tip[i].y-bounds.top)+0.5f,radius);
+  if(m>=3)sdfTriMax(cov,w,h,(float)(tip[0].x-bounds.left)+0.5f,(float)(tip[0].y-bounds.top)+0.5f,(float)(tip[1].x-bounds.left)+0.5f,(float)(tip[1].y-bounds.top)+0.5f,(float)(tip[2].x-bounds.left)+0.5f,(float)(tip[2].y-bounds.top)+0.5f);
+ }
+ u32 bgDib=mgpaint::dib(bg);
+ for(up i=0;i<pixelsCount;i++)lo[i]=cov[i]?mgpaint::blendDib(bg,fg,cov[i],255):bgDib;
+ glyphBlit(dc,bounds.left,bounds.top,w,h,lo);
+ if(useScratch)rasterScratch.busy=false;else{freep(lo);freep(cov);}
+ return true;
 }
 static void drawFolderArrowAA(HDC dc,int left,int top,int size,DWORD fg,DWORD bg,bool closed){
  cachedGlyph(dc,left,top,{closed?2:1,size,size,fg,bg,0},[&](u32* pixels){
@@ -228,14 +275,17 @@ static bool paintShapePreview(HDC dc,const P* sample,RECT r,DWORD color,DWORD bg
  if(const auto* pixels=previewCache.find(key))return StretchDIBits(dc,r.left,r.top,w,h,0,0,w,h,pixels,&bi,0,0xcc0020)>0;
  P points[N],head[3];
  if(!mgpreview::fit(sample,points,head,sw,sh,arrow,arrow+thickness))return false;
- auto* mask=(u8*)allocRaw((up)sw*sh);auto* pixels=(u32*)allocRaw((up)w*h*4);
- if(!mask||!pixels){freep(mask);freep(pixels);return false;}
- memset(mask,0,(up)sw*sh);
- for(int i=1;i<N;++i)mgpaint::segment(mask,sw,sh,points[i-1].x,points[i-1].y,points[i].x,points[i].y,thickness/2);
- for(int i=1;i<3;++i)mgpaint::segment(mask,sw,sh,head[i-1].x,head[i-1].y,head[i].x,head[i].y,thickness/2);
- for(int y=0;y<h;++y)for(int x=0;x<w;++x)pixels[y*w+x]=mgpaint::downsample(mask,sw,x,y,bg,color);
+ up count=(up)w*h;
+ auto* cov=(u8*)allocRaw(count);auto* pixels=(u32*)allocRaw(count*4);
+ if(!cov||!pixels){freep(cov);freep(pixels);return false;}
+ memset(cov,0,count);
+ const float inv=1.0f/ss,rad=maxn(1,thicknessPx)*0.5f;
+ for(int i=1;i<N;++i)sdfSegmentMax(cov,w,h,points[i-1].x*inv,points[i-1].y*inv,points[i].x*inv,points[i].y*inv,rad);
+ for(int i=1;i<3;++i)sdfSegmentMax(cov,w,h,head[i-1].x*inv,head[i-1].y*inv,head[i].x*inv,head[i].y*inv,rad);
+ u32 bgDib=mgpaint::dib(bg);
+ for(up i=0;i<count;++i)pixels[i]=cov[i]?mgpaint::blendDib(bg,color,cov[i],255):bgDib;
  int result=StretchDIBits(dc,r.left,r.top,w,h,0,0,w,h,pixels,&bi,0,0xcc0020);
- freep(mask);if(result<=0||!previewCache.remember(key,pixels))freep(pixels);return result>0;
+ freep(cov);if(result<=0||!previewCache.remember(key,pixels))freep(pixels);return result>0;
 }
 static bool paintGesturePreview(HDC dc,const Gesture&g,RECT r,DWORD color,DWORD bg){
  return g.count>0&&paintShapePreview(dc,g.samples[0],r,color,bg,maxn(2,px(3)),maxn(1,px(1)));

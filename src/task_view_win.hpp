@@ -20,11 +20,21 @@ struct PointerWindowLookup {
  }
  static bool protectedSurface(const W* cls){return eq(cls,L"Shell_TrayWnd")||eq(cls,L"Shell_SecondaryTrayWnd")||eq(cls,L"#32768")||eq(cls,L"NotifyIconOverflowWindow")||eq(cls,L"TopLevelWindowForOverflowXamlIsland");}
  bool ready(){
-  H lib=GetModuleHandleW(L"dwmapi.dll");dwm=lib?(DwmGet)GetProcAddress(lib,"DwmGetWindowAttribute"):nullptr;
+  static H lib=LoadLibraryExW(L"dwmapi.dll",nullptr,0x800);
+  static DwmGet cachedDwm=lib?(DwmGet)GetProcAddress(lib,"DwmGetWindowAttribute"):nullptr;
+  dwm=cachedDwm;
   if(!dwm)return false;
-  HWND shell=GetShellWindow();if(shell)GetWindowThreadProcessId(shell,&shellPid);
   // An actual hit on taskbar/menu stays native, even with overlapping bounds.
-  W cls[128]{};return !root||!GetClassNameW(root,cls,128)||!protectedSurface(cls);
+  // Fast-path: ordinary visible application windows (non-XAML/TaskView, non-layered/
+  // transparent) never need a 256-window DWM Z-order walk inside WH_MOUSE_LL.
+  W cls[128]{};
+  if(root&&GetClassNameW(root,cls,128)){
+   if(protectedSurface(cls))return false;
+   bool possibleTaskView=eq(cls,L"XamlExplorerHostIslandWindow")||eq(cls,L"MultitaskingViewFrame")||eq(cls,L"Windows.UI.Core.CoreWindow");
+   if(!possibleTaskView&&!((u32)GetWindowLongPtrW(root,-20)&(0x20u|0x80000u)))return false;
+  }
+  HWND shell=GetShellWindow();if(shell)GetWindowThreadProcessId(shell,&shellPid);
+  return true;
  }
  HWND first(){return GetTopWindow(nullptr);}
  HWND next(HWND h){return GetWindow(h,2);}

@@ -424,7 +424,7 @@ DWORD WINAPI screenClipWorker(void*) {
         DWORD pid=0;GetWindowThreadProcessId(GetForegroundWindow(),&pid);
         if(pid==GetCurrentProcessId()&&!((GetAsyncKeyState(VK_SHIFT)|GetAsyncKeyState(VK_CONTROL)|GetAsyncKeyState(VK_MENU)|GetAsyncKeyState(VK_LWIN)|GetAsyncKeyState(VK_RWIN))&0x8000)){
             INPUT keys[2]{};
-            for(auto& key:keys){key.type=INPUT_KEYBOARD;key.ki.wVk=VK_SNAPSHOT;key.ki.dwFlags=KEYEVENTF_EXTENDEDKEY;key.ki.dwExtraInfo=0x53544c495445ULL;}
+            for(auto& key:keys){key.type=INPUT_KEYBOARD;key.ki.wVk=VK_SNAPSHOT;key.ki.dwFlags=KEYEVENTF_EXTENDEDKEY;key.ki.dwExtraInfo=0x4D474553ULL;}
             keys[1].ki.dwFlags|=KEYEVENTF_KEYUP;SendInput(2,keys,sizeof(INPUT));
         }
     }
@@ -473,9 +473,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try { code = preflight(getArgs()); } catch (...) { return 11; }
     if (code >= 0) return code;
     code = static_cast<int>(NativeStart(nullptr));
-    // Preserve the established shutdown behavior, including timeout exit codes.
-    // NativeStart already joins workers and saves configuration where safe.
-    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
+    // Preserve timeout/forced exit codes; clean exit lets CRT tear down normally.
+    if (code != 0) TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
     return code;
 }
 

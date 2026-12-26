@@ -22,11 +22,11 @@ static inline int chooseAtThreshold(const Job&j,int&quality,int threshold,int* c
  bool drawn=!j.hotkey&&!j.trigger;
  mgangular::Signature input{};
  if(drawn){if(j.n<2||j.n>maxDrawingPoints)return -1;input=mgangular::signature(j.p,j.n);if(!input.valid)return -1;}
- long long closestRank=-1;
+ long long closestRank=-1;double closestSim=-1.0;
  int best=-1,bscore=-1,second=-1,secondIndex=-1;long long bestRank=-1;int localWinner=-1,localQuality=-1,localClosest=-1;
  for(int pass=0;pass<2;pass++){
   int wanted=pass==0?pr:0;if(pass==1&&(!pr||!inherits(c,pr)))break;
-  long long traceRank=-1;
+  long long traceRank=-1;double traceSim=-1.0;
   BindingRange range(*j.s,j.button,j.mods,j.hotkey,j.hotkey?-1:j.trigger,wanted);
   for(int i=range.first;range.valid(i);i=range.advance(i)){
    auto&g=c.g[i];if(!g.enabled||g.profile!=wanted||!g.steps)continue;
@@ -37,18 +37,22 @@ static inline int chooseAtThreshold(const Job&j,int&quality,int threshold,int* c
    if(drawn){
     if(g.count<=0)continue;
     // Every saved shape is an independent alternative for the same action.
-    // Compare all populated samples, retaining the highest angular score.
+    // Carry the best score already observed across gestures as a lossless
+    // pruning floor (with tiny epsilon so exact-rank ID tie-breaks survive).
+    const double baseFloor=trace?traceSim:closestSim;
+    double floor=baseFloor>0.0?baseFloor-1e-6:-1.0;
     double similarity=-1;
     for(int k=0;k<g.count;k++){
-     const double score=j.s->angular?mgangular::similarityAbove(input,j.s->angular[j.s->angularOffsets[i]+k],similarity):
-       mgangular::similarityAbove(input,mgangular::signature(g.samples[k],N),similarity);
+     const double curFloor=similarity>floor?similarity:floor;
+     const double score=j.s->angular?mgangular::similarityAbove(input,j.s->angular[j.s->angularOffsets[i]+k],curFloor):
+       mgangular::similarityAbove(input,mgangular::signature(g.samples[k],N),curFloor);
      if(score>similarity)similarity=score;
      if(similarity==100)break;
     }
     rank=mgangular::rank(similarity);if(rank<0)continue;
     s=mgangular::percent(similarity);
-    if(trace&&rank>traceRank){traceRank=rank;if(wanted){trace->localId=g.id;trace->localScore=s;}else{trace->globalId=g.id;trace->globalScore=s;}}
-    if(rank>closestRank){closestRank=rank;quality=s;if(closestIndex)*closestIndex=i;}
+    if(trace&&rank>traceRank){traceRank=rank;traceSim=similarity;if(wanted){trace->localId=g.id;trace->localScore=s;}else{trace->globalId=g.id;trace->globalScore=s;}}
+    if(rank>closestRank){closestRank=rank;closestSim=similarity;quality=s;if(closestIndex)*closestIndex=i;}
     if(similarity+1e-9<threshold)continue;
    }
    // Compare ranks within a scope and retain the stable ID tie-break.
