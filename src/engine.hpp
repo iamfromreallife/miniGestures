@@ -29,7 +29,7 @@ struct ProcessPath{DWORD pid,tick;int safety;W path[520];};
 static constexpr int WARM_LIMIT=96;static constexpr UINT MSG_WARM_METADATA=0x800e;
 struct WarmMetadata{int count;ProcessPath p[WARM_LIMIT];};
 static WarmMetadata warm{};static volatile long warmPending=0;
-static const ProcessPath* warmProcess(DWORD pid,DWORD now){for(int i=0;i<warm.count;i++)if(warm.p[i].pid==pid&&now-warm.p[i].tick<=20000)return &warm.p[i];return nullptr;}
+static const ProcessPath* warmProcess(DWORD pid,DWORD now){for(int i=0;i<warm.count;i++)if(warm.p[i].pid==pid&&now-warm.p[i].tick<=5000)return &warm.p[i];return nullptr;}
 static void acceptWarmMetadata(WarmMetadata* data){warm.count=data->count;memcpy(warm.p,data->p,sizeof(ProcessPath)*warm.count);freep(data);InterlockedExchange(&warmPending,0);}
 
 static bool shouldStop(){return !running||WaitForSingleObject(engineStop,0)==0;}
@@ -81,7 +81,7 @@ static int ownIntegrity=-1;
 // a foreign window. Cache failures briefly, so inaccessible processes fail open.
 static ProcessPath coldPaths[16]{};static bool coldPathQueried[16]{};static int coldNext=0;
 static const ProcessPath* coldProcess(DWORD pid,bool needPath){
- DWORD now=GetTickCount();for(int i=0;i<16;i++){auto& c=coldPaths[i];if(c.pid==pid&&now-c.tick<=(c.safety==1&&(!needPath||*c.path)?15000u:100u)&&(!needPath||coldPathQueried[i]||c.safety!=1))return &c;}
+ DWORD now=GetTickCount();for(int i=0;i<16;i++){auto& c=coldPaths[i];if(c.pid==pid&&now-c.tick<=(c.safety==1&&(!needPath||*c.path)?2000u:100u)&&(!needPath||coldPathQueried[i]||c.safety!=1))return &c;}
  auto& c=coldPaths[coldNext];coldPathQueried[coldNext]=needPath;coldNext=(coldNext+1)%16;c={};c.pid=pid;c.tick=now;
 #ifdef _WIN32
  int level=integrityLevel(pid);c.safety=ownIntegrity>=0&&level>=0&&level<=ownIntegrity?1:2;
@@ -100,8 +100,9 @@ static bool clickTargetSafe(const Target&t,bool cachedOnly=false){if(t.pid==ownP
 #ifndef _WIN32
  if(!fakeColdEnabled)return fakeInputSafe;
 #endif
+ // Keep the cached-only path free of process/token queries.
  // Already-known safety remains available even between warm scans.
- for(auto& p:coldPaths)if(p.pid==t.pid&&now-p.tick<=15000u&&p.safety)return p.safety==1;
+ for(auto& p:coldPaths)if(p.pid==t.pid&&now-p.tick<=2000u&&p.safety)return p.safety==1;
  if(cachedOnly){if(metadataWake)SetEvent(metadataWake);return false;}
  auto*p=coldProcess(t.pid,false);if(metadataWake)SetEvent(metadataWake);return p->safety==1;
 }
@@ -132,8 +133,7 @@ static bool targetForHook(HWND h,Target& out,bool& deferred,const Snapshot* snap
   // a modal dialog can be waiting for this same mouse message.
   cp(out.exe,ownExecutable,520);cp(out.cls,cls,128);out.inputSafety=1;
   DWORD now=GetTickCount();bool haveTitle=false;
-  if(eq(cls,L"miniGesturesMain")){cp(out.title,L"miniGestures",256);haveTitle=true;}
-  else for(auto& c:metadata)if(c.t.hwnd==out.hwnd&&c.t.pid==ownPid&&now-c.tick<=30000){
+  for(auto& c:metadata)if(c.t.hwnd==out.hwnd&&c.t.pid==ownPid&&now-c.tick<=1000){
    cp(out.title,c.t.title,256);haveTitle=true;break;
   }
   if(snap->pathRules&&!*out.exe){
@@ -157,9 +157,9 @@ static bool targetForHook(HWND h,Target& out,bool& deferred,const Snapshot* snap
  }
  if(!snap->rules)return true;
  DWORD now=GetTickCount();
- for(auto& c:metadata)if(c.t.hwnd==out.hwnd&&c.t.pid==out.pid&&now-c.tick<=15000){HWND child=out.child;out=c.t;out.child=child;if(!snap->pathRules||*out.exe){if(out.pid!=ownPid&&(!fastOnly||snap->exclusionRules)){GetClassNameW(out.hwnd,out.cls,128);out.title[0]=0;GetWindowTextW(out.hwnd,out.title,256);}return true;}break;}
+ for(auto& c:metadata)if(c.t.hwnd==out.hwnd&&c.t.pid==out.pid&&now-c.tick<=1000){HWND child=out.child;out=c.t;out.child=child;if(!snap->pathRules||*out.exe){if(out.pid!=ownPid&&(!fastOnly||snap->exclusionRules)){GetClassNameW(out.hwnd,out.cls,128);out.title[0]=0;GetWindowTextW(out.hwnd,out.title,256);}return true;}break;}
  if(out.pid!=ownPid){const W* path=nullptr;int safety=0;
-  for(auto& c:metadata)if(c.t.pid==out.pid&&now-c.tick<=20000&&(!snap->pathRules||*c.t.exe)){path=c.t.exe;safety=c.t.inputSafety;break;}
+  for(auto& c:metadata)if(c.t.pid==out.pid&&now-c.tick<=5000&&(!snap->pathRules||*c.t.exe)){path=c.t.exe;safety=c.t.inputSafety;break;}
   if(!path)if(auto*p=warmProcess(out.pid,now)){path=p->path;safety=p->safety;}
   // The first gesture on a different desktop need not wait for the background
   // scanner. Only query an uncached candidate, not every mouse movement.
@@ -178,7 +178,7 @@ static bool targetForHook(HWND h,Target& out,bool& deferred,const Snapshot* snap
 static void cacheTarget(const Target&t,DWORD tick){if(!t.hwnd||!t.pid)return;for(auto& c:metadata)if(c.t.hwnd==t.hwnd&&c.t.pid==t.pid){c.t=t;c.tick=tick;return;}metadata[metaNext]={t,tick};metaNext=(metaNext+1)%META_CACHE;}
 // Warm scans need only process identity, not every window title/class. Keep the
 // same freshness interval and refresh the exact hovered/foreground metadata.
-static ProcessPath* metadataProcess(DWORD pid,ProcessPath* paths,int& next){DWORD now=GetTickCount();ProcessPath* found=nullptr;for(int i=0;i<WARM_LIMIT;i++)if(paths[i].pid==pid&&now-paths[i].tick<15000){found=&paths[i];break;}if(!found){found=&paths[next];next=(next+1)%WARM_LIMIT;found->pid=pid;found->tick=now;found->path[0]=0;H p=OpenProcess(0x1000,0,pid);
+static ProcessPath* metadataProcess(DWORD pid,ProcessPath* paths,int& next){DWORD now=GetTickCount();ProcessPath* found=nullptr;for(int i=0;i<WARM_LIMIT;i++)if(paths[i].pid==pid&&now-paths[i].tick<2000){found=&paths[i];break;}if(!found){found=&paths[next];next=(next+1)%WARM_LIMIT;found->pid=pid;found->tick=now;found->path[0]=0;H p=OpenProcess(0x1000,0,pid);
 #ifdef _WIN32
  int level=processIntegrity(p);
 #else
@@ -207,58 +207,26 @@ static void publishWarm(ProcessPath* paths,int& next){
  if(!shouldStop()&&!InterlockedExchange(&warmPending,1)){if(PostThreadMessageW(hooktid,MSG_WARM_METADATA,0,(LP)d))return;InterlockedExchange(&warmPending,0);}freep(d);
 }
 #endif
-#ifdef _WIN32
-static bool userIdleForMetadata(DWORD thresholdMs){
- struct LastInput{UINT cbSize;DWORD dwTime;};
- using Fn=B(CB*)(LastInput*);
- static auto getLast=(Fn)GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetLastInputInfo");
- if(!getLast)return false;
- LastInput li{sizeof(li),0};
- return getLast(&li)!=0&&(GetTickCount()-li.dwTime)>=thresholdMs;
-}
-static void CB metaWinEventProc(H,DWORD,HWND,i32,i32,DWORD,DWORD){
- if(metadataWake)SetEvent(metadataWake);
-}
-#endif
+// Mouse movement alone does not wake this thread. Keep refreshing even
+// after idle so the first press can use cached target and safety data.
 static DWORD CB metamain(void*){
  static ProcessPath paths[WARM_LIMIT]{};int next=0;MetadataPair previous{};H events[]={engineStop,metadataWake};DWORD lastWarm=0;bool warmed=false;
-#ifdef _WIN32
- MSG msg{};PeekMessageW(&msg,nullptr,0,0,0);
- using SetEventHook=H(CB*)(DWORD,DWORD,H,void(CB*)(H,DWORD,HWND,i32,i32,DWORD,DWORD),DWORD,DWORD,DWORD);
- using UnhookEvent=B(CB*)(H);
- H u32dll=GetModuleHandleW(L"user32.dll");
- auto setWinEvent=(SetEventHook)GetProcAddress(u32dll,"SetWinEventHook");
- auto unhookWinEvent=(UnhookEvent)GetProcAddress(u32dll,"UnhookWinEvent");
- // Wake immediately on foreground switches so idle can sleep INFINITE (0 wakeups/s).
- H fgEventHook=setWinEvent?setWinEvent(3,3,nullptr,metaWinEventProc,0,0,0):nullptr;
-#endif
  while(!shouldStop()){
 #ifdef _WIN32
-  while(PeekMessageW(&msg,nullptr,0,0,1)){TranslateMessage(&msg);DispatchMessageW(&msg);}
-  const bool diag=mgdiag::enabled();
   // Poll only while explicitly capturing diagnostics; independent of metadata rules.
-  if(diag){POINT p{};GetCursorPos(&p);Target hovered=identity(WindowFromPoint(p));diagnosticState("sample hover child pid tid fg active focus capture",hovered);MG_LOG("sample engine running mouseExpected keyboardExpected pendingJobs hookOK",running,mouseExpected,keyboardExpected,pendingJobs,hookok);}
-  const bool idle=!diag&&warmed&&userIdleForMetadata(1500);
-#else
-  const bool diag=false,idle=false;
+  if(mgdiag::enabled()){POINT p{};GetCursorPos(&p);Target hovered=identity(WindowFromPoint(p));diagnosticState("sample hover child pid tid fg active focus capture",hovered);MG_LOG("sample engine running mouseExpected keyboardExpected pendingJobs hookOK",running,mouseExpected,keyboardExpected,pendingJobs,hookok);}
 #endif
-  if(!idle&&(rulesActive||mouseExpected)&&!metadataPending){POINT p{};GetCursorPos(&p);MetadataPair current{};
-   current.cursor=metadataTarget(WindowFromPoint(p),paths,next);auto fg=identity(GetForegroundWindow());fg.child=fg.hwnd;current.foreground=fg.hwnd==current.cursor.hwnd&&fg.pid==current.cursor.pid?current.cursor:metadataTargetIdentity(fg,paths,next);current.tick=GetTickCount();
-   if(current.tick-previous.tick>=10000||!sameTarget(current.cursor,previous.cursor)||!sameTarget(current.foreground,previous.foreground)){auto*d=(MetadataPair*)allocRaw(sizeof(MetadataPair));if(d){*d=current;if(!shouldStop()&&!InterlockedExchange(&metadataPending,1)){if(PostThreadMessageW(hooktid,MSG_METADATA,0,(LP)d))previous=current;else{InterlockedExchange(&metadataPending,0);freep(d);}}else freep(d);}}}
+  if((rulesActive||mouseExpected)&&!metadataPending){POINT p{};GetCursorPos(&p);MetadataPair current{};
+current.cursor=metadataTarget(WindowFromPoint(p),paths,next);auto fg=identity(GetForegroundWindow());fg.child=fg.hwnd;current.foreground=fg.hwnd==current.cursor.hwnd&&fg.pid==current.cursor.pid?current.cursor:metadataTargetIdentity(fg,paths,next);current.tick=GetTickCount();if(current.tick-previous.tick>=400||!sameTarget(current.cursor,previous.cursor)||!sameTarget(current.foreground,previous.foreground)){auto*d=(MetadataPair*)allocRaw(sizeof(MetadataPair));if(d){*d=current;if(!shouldStop()&&!InterlockedExchange(&metadataPending,1)){if(PostThreadMessageW(hooktid,MSG_METADATA,0,(LP)d))previous=current;else{InterlockedExchange(&metadataPending,0);freep(d);}}else freep(d);}}}
 #ifdef _WIN32
-  DWORD now=GetTickCount();if(!idle&&(rulesActive||mouseExpected)&&(!warmed||now-lastWarm>=3000)&&!warmPending){publishWarm(paths,next);lastWarm=now;warmed=true;}
-  DWORD waitMs=(rulesActive||mouseExpected||diag)?(idle?(fgEventHook?0xffffffffu:1000u):150u):0xffffffffu;
-  DWORD r=MsgWaitForMultipleObjectsEx(2,events,waitMs,0x4ff,0);
-  if(r==0||r==0xffffffff)break;
-#else
-  DWORD waitMs=(rulesActive||mouseExpected)?150u:0xffffffffu;
-  DWORD r=WaitForMultipleObjects(2,events,0,waitMs);if(r==0||r==0xffffffff)break;
+  DWORD now=GetTickCount();if((rulesActive||mouseExpected)&&(!warmed||now-lastWarm>=1000)&&!warmPending){publishWarm(paths,next);lastWarm=now;warmed=true;}
 #endif
- }
+  DWORD r=WaitForMultipleObjects(2,events,0,(rulesActive||mouseExpected
 #ifdef _WIN32
- if(fgEventHook&&unhookWinEvent)unhookWinEvent(fgEventHook);
+  ||mgdiag::enabled()
 #endif
- return 0;
+  )?100:0xffffffff);if(r==0||r==0xffffffff)break;
+ }return 0;
 }
 // Preserve event ordering: the replay message is consumed by the hook's
 // message loop only after the physical release callback has returned.

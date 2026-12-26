@@ -3,7 +3,7 @@
 // Single version source for C++, Windows resources and compile.bat.
 #define MG_VERSION_MAJOR 2
 #define MG_VERSION_MINOR 2
-#define MG_VERSION_PATCH 0
+#define MG_VERSION_PATCH 1
 #define MG_VERSION_NUMERIC MG_VERSION_MAJOR,MG_VERSION_MINOR,MG_VERSION_PATCH,0
 #define MG_VERSION_STRINGIFY_IMPL(x) #x
 #define MG_VERSION_STRINGIFY(x) MG_VERSION_STRINGIFY_IMPL(x)
